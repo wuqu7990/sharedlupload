@@ -1,6 +1,6 @@
 config.yaml
 *.exe
-sharedlupload
+/sharedlupload
 /bin/
 /dist/
 /tmp/
