@@ -1,10 +1,11 @@
-// sharedlupload: 139 分享链 → 本地下载 → 伪装 .png 上传
+// sharedlupload: 文档抽链 / 分享链 → 本地下载 → 伪装 .png 上传
 //
 // 独立项目（与 139meida 分离）。
 //
 // 用法:
-//   sharedlupload -auth 'basic ...' -links links.txt -dest /_share_import
-//   sharedlupload -config config.yaml -link 'https://caiyun.139.com/m/i?xxx'
+//   sharedlupload -auth '…' -kdocs 'https://www.kdocs.cn/l/xxx' -dest /_share_import
+//   sharedlupload -auth '…' -links links.txt -dest /_share_import
+//   sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only -links-out /tmp/links.txt
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wuqu7990/sharedlupload/internal/kdocs"
 	"github.com/wuqu7990/sharedlupload/internal/yun139"
 	"gopkg.in/yaml.v3"
 )
@@ -34,6 +36,11 @@ func main() {
 	authFlag := flag.String("auth", "", "Authorization header value (overrides config)")
 	linksFile := flag.String("links", "", "text file of share URLs, one per line")
 	oneLink := flag.String("link", "", "single share URL or link id")
+	kdocsURL := flag.String("kdocs", "", "kdocs/wps document URL: extract 139 share links then process")
+	extractOnly := flag.Bool("extract-only", false, "only extract links from -kdocs (no download/upload); requires no auth")
+	linksOut := flag.String("links-out", "", "write extracted/loaded links to this file")
+	kdocsWait := flag.Duration("kdocs-wait", 8*time.Second, "settle time after kdocs page load for XHR/ksheet")
+	kdocsTimeout := flag.Duration("kdocs-timeout", 90*time.Second, "overall kdocs extract timeout")
 	dest := flag.String("dest", "/_share_import", "cloud destination folder path")
 	cache := flag.String("cache", "/tmp/sharedlupload_cache", "local download cache dir")
 	disguise := flag.String("disguise", ".png", "disguise suffix for video upload (empty to disable)")
@@ -43,14 +50,51 @@ func main() {
 	skipExt := flag.String("skip-ext", ".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz", "comma-separated extensions to skip")
 	flag.Parse()
 
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
 	links, err := collectLinks(*linksFile, *oneLink)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+
+	if strings.TrimSpace(*kdocsURL) != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), *kdocsTimeout+30*time.Second)
+		extracted, err := kdocs.ExtractShareLinks(ctx, *kdocsURL, kdocs.ExtractOptions{
+			WaitAfterLoad: *kdocsWait,
+			Timeout:       *kdocsTimeout,
+			Logger:        log,
+		})
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "kdocs extract:", err)
+			os.Exit(1)
+		}
+		log.Info("kdocs extracted", "count", len(extracted), "url", *kdocsURL)
+		links = kdocs.MergeUnique(links, extracted...)
+	}
+
 	if len(links) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: sharedlupload -auth '…'|-config config.yaml -links file.txt | -link url")
+		fmt.Fprintln(os.Stderr, "usage: sharedlupload -kdocs <doc-url> | -links file.txt | -link url")
 		os.Exit(2)
+	}
+
+	if *linksOut != "" {
+		if err := writeLinksFile(*linksOut, links); err != nil {
+			fmt.Fprintln(os.Stderr, "links-out:", err)
+			os.Exit(1)
+		}
+		log.Info("wrote links", "path", *linksOut, "count", len(links))
+	}
+
+	if *extractOnly {
+		if *linksOut == "" {
+			for _, u := range links {
+				fmt.Println(u)
+			}
+		}
+		log.Info("extract-only done", "links", len(links))
+		return
 	}
 
 	auth := strings.TrimSpace(*authFlag)
@@ -70,11 +114,10 @@ func main() {
 		auth = strings.TrimSpace(os.Getenv("YUN139_AUTHORIZATION"))
 	}
 	if auth == "" {
-		fmt.Fprintln(os.Stderr, "missing authorization: use -auth, -config, or YUN139_AUTHORIZATION")
+		fmt.Fprintln(os.Stderr, "missing authorization: use -auth, -config, or YUN139_AUTHORIZATION (or -extract-only)")
 		os.Exit(1)
 	}
 
-	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	opts := []yun139.Option{yun139.WithLogger(log)}
 	if domainID != "" {
 		opts = append(opts, yun139.WithUserDomainID(domainID))
@@ -213,6 +256,25 @@ func collectLinks(file, one string) ([]string, error) {
 		out = append(out, line)
 	}
 	return out, sc.Err()
+}
+
+func writeLinksFile(path string, links []string) error {
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriter(f)
+	for _, u := range links {
+		if _, err := fmt.Fprintln(w, u); err != nil {
+			return err
+		}
+	}
+	return w.Flush()
 }
 
 func resolveLink(ctx context.Context, cl *yun139.Client, raw string) (yun139.ShareRef, error) {

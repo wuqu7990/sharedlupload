@@ -2,9 +2,15 @@
 
 独立工具（**与 [139meida](https://github.com/wuqu7990/139meida) 分离**）：
 
-**139 分享链接 → 本地下载 → 伪装 `.png` 上传到个人云**
+1. **（可选）从 kdocs/wps 文档抽 移动云盘分享链**（Chrome 无头 + 网络体/UTF-16LE 扫描）
+2. **分享直下** `dlFromOutLinkV3`
+3. **伪装 `.png` 上传**到个人云
 
-复用移动云盘 personal API + `dlFromOutLinkV3` 直下 + 相册通道伪装上传。
+## 依赖
+
+- Go 1.22+
+- 本机 Chrome/Chromium（文档抽链需要；可用 `CHROME_BIN` 指定）
+- 移动云盘 `Authorization`（下载/上传需要；纯抽链可用 `-extract-only`）
 
 ## 构建
 
@@ -14,45 +20,56 @@ go build -o sharedlupload ./cmd/sharedlupload
 
 ## 用法
 
+### 一键：文档 → 抽链 → 下载 → 伪装上传
+
 ```bash
-# 环境变量或配置文件提供 authorization
-export YUN139_AUTHORIZATION='…'
-
-# 链接列表
-./sharedlupload -links links.txt -dest /_share_import -disguise .png -restore
-
-# 单条
-./sharedlupload -auth '…' -link 'https://caiyun.139.com/m/i?xxx'
-
-# yaml 配置（仅 cloud.authorization）
-./sharedlupload -config config.yaml -links links.txt
+./sharedlupload \
+  -auth '…' \
+  -kdocs 'https://www.kdocs.cn/l/xxx' \
+  -dest /_share_import \
+  -disguise .png \
+  -restore \
+  -links-out /tmp/extracted_links.txt
 ```
 
-## 参数
+### 只抽链（不上传）
 
-| 参数 | 默认 | 说明 |
-|------|------|------|
-| `-auth` | | Authorization（优先） |
-| `-config` | | yaml，读 `cloud.authorization` |
-| `-links` | | 每行一条分享 URL |
-| `-link` | | 单条 URL / link id |
-| `-dest` | `/_share_import` | 云端目标目录 |
-| `-cache` | `/tmp/sharedlupload_cache` | 本地下载目录 |
-| `-disguise` | `.png` | 伪装后缀；空字符串关闭 |
-| `-restore` | true | 上传后改回真名 |
-| `-keep-local` | false | 上传后保留本地文件 |
-| `-max-files` | 0 | 最多处理 N 个文件 |
-| `-skip-ext` | 压缩包扩展名 | 跳过压缩包 |
+```bash
+./sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only -links-out /tmp/links.txt
+# 或打印到 stdout
+./sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only
+```
 
-环境变量：`YUN139_AUTHORIZATION`
+### 已有链接列表
 
-## 流程
+```bash
+./sharedlupload -auth '…' -links links.txt -dest /_share_import
+./sharedlupload -auth '…' -link 'https://caiyun.139.com/m/i?xxx'
+```
 
-1. `ListShare` 列分享  
-2. `DownloadShareFile`（`dlFromOutLinkV3`）下到本地  
-3. `Upload` + `DisguiseSuffix=.png`  
-4. 可选改回原名  
+## 主要参数
 
-## 许可
+| 参数 | 说明 |
+|------|------|
+| `-kdocs` | kdocs/wps 文档 URL，自动抽 139 分享链 |
+| `-extract-only` | 只抽链，不下载/上传（无需 auth） |
+| `-links-out` | 把链接写到文件 |
+| `-kdocs-wait` | 页面加载后等待 XHR（默认 8s） |
+| `-kdocs-timeout` | 抽链总超时（默认 90s） |
+| `-links` / `-link` | 已有分享链接 |
+| `-auth` / `-config` / `YUN139_AUTHORIZATION` | 账号授权 |
+| `-dest` | 云端目录（默认 `/_share_import`） |
+| `-disguise` | 伪装后缀（默认 `.png`） |
+| `-restore` | 上传后改回真名 |
+| `-max-files` | 最多处理文件数 |
 
-代码自 139meida 的 `yun139` 客户端抽取用于本独立 CLI；按原项目约定使用。
+环境变量：`YUN139_AUTHORIZATION`、`CHROME_BIN`、`CHROME_NO_SANDBOX`
+
+## 抽链原理（简版）
+
+- headless Chrome 打开文档
+- 监听 Network，拉取 kdocs/weboffice/ksheet 响应体
+- UTF-8 + **UTF-16LE** 扫描 `caiyun.139.com` / `yun.139.com` 分享 URL
+- 去重后进入下载/上传流水线
+
+> 复杂卡片元数据/日更调度仍在 139meida `docimport`；本工具聚焦「链接清单 → 入库上传」。
