@@ -16,10 +16,11 @@ import (
 
 // Share protocol hosts / paths (public out-link API).
 const (
-	shareAPIBase = "https://share-kd-njs.yun.139.com"
+	shareAPIBase  = "https://share-kd-njs.yun.139.com"
 	shareListPath = "/yun-share/richlifeApp/devapp/IOutLink/getOutLinkInfoV6"
 	shareSavePath = "/yun-share/richlifeApp/devapp/IOutLink/downloadToPersonCloud"
 )
+
 
 // Canonical share error classes for importers (no raw URL/token in Error()).
 var (
@@ -176,18 +177,29 @@ func (c *Client) ListShare(ctx context.Context, ref ShareRef) ([]ShareEntry, err
 	var out []ShareEntry
 	var walk func(parent string) error
 	walk = func(parent string) error {
-		page, err := c.listSharePage(ctx, ref, parent)
-		if err != nil {
-			return err
-		}
-		for _, e := range page {
-			e.ParentID = parent
-			out = append(out, e)
-			if e.IsDir {
-				if err := walk(e.ID); err != nil {
-					return err
+		const pageSize = 100
+		offset := 0
+		for {
+			page, err := c.listSharePage(ctx, ref, parent, offset, pageSize)
+			if err != nil {
+				return err
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, e := range page {
+				e.ParentID = parent
+				out = append(out, e)
+				if e.IsDir {
+					if err := walk(e.ID); err != nil {
+						return err
+					}
 				}
 			}
+			if len(page) < pageSize {
+				break
+			}
+			offset += len(page)
 		}
 		return nil
 	}
@@ -197,7 +209,7 @@ func (c *Client) ListShare(ctx context.Context, ref ShareRef) ([]ShareEntry, err
 	return out, nil
 }
 
-func (c *Client) listSharePage(ctx context.Context, ref ShareRef, parentCatalogID string) ([]ShareEntry, error) {
+func (c *Client) listSharePage(ctx context.Context, ref ShareRef, parentCatalogID string, offset, limit int) ([]ShareEntry, error) {
 	if parentCatalogID == "" {
 		parentCatalogID = "root"
 	}
@@ -205,6 +217,8 @@ func (c *Client) listSharePage(ctx context.Context, ref ShareRef, parentCatalogI
 		"account": c.Account(),
 		"linkID":  ref.LinkID,
 		"pCaID":   parentCatalogID,
+		"offset":  offset,
+		"limit":   limit,
 	}
 	// Match public web/AList clients: only send passwd when non-empty.
 	if strings.TrimSpace(ref.PassCode) != "" {
@@ -333,6 +347,44 @@ func (c *Client) sharePost(ctx context.Context, apiPath string, body any, out an
 		}
 	}
 	return nil
+}
+
+
+// SaveShareBatch transfers files (coIDs) and/or folders (caIDs) into parentID.
+// App "一键转存" typically fills caIDLst for whole directories and/or multi coIDLst.
+func (c *Client) SaveShareBatch(ctx context.Context, ref ShareRef, coIDs, caIDs []string, parentID string) ([]byte, error) {
+	parentID = strings.TrimSpace(parentID)
+	if strings.TrimSpace(ref.LinkID) == "" || parentID == "" {
+		return nil, ErrShareInvalidURL
+	}
+	if c.Account() == "" {
+		return nil, ErrShareAuth
+	}
+	if coIDs == nil {
+		coIDs = []string{}
+	}
+	if caIDs == nil {
+		caIDs = []string{}
+	}
+	if len(coIDs) == 0 && len(caIDs) == 0 {
+		return nil, ErrShareInvalidURL
+	}
+	saveReq := map[string]any{
+		"account":     c.Account(),
+		"linkID":      ref.LinkID,
+		"coIDLst":     map[string]any{"item": coIDs},
+		"caIDLst":     map[string]any{"item": caIDs},
+		"targetDirID": parentID,
+	}
+	if strings.TrimSpace(ref.PassCode) != "" {
+		saveReq["passwd"] = ref.PassCode
+	}
+	reqBody := map[string]any{"downloadToPersonCloudReq": saveReq}
+	raw, err := c.sharePostRaw(ctx, shareSavePath, reqBody)
+	if err != nil {
+		return raw, err
+	}
+	return raw, nil
 }
 
 // sharePostRaw encrypts body, posts to the public share API, and returns decrypted JSON bytes.

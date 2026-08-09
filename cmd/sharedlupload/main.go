@@ -4,7 +4,8 @@
 //
 // 用法:
 //   sharedlupload -auth '…' -kdocs 'https://www.kdocs.cn/l/xxx' -dest /_share_import
-//   sharedlupload -auth '…' -links links.txt -dest /_share_import
+//   sharedlupload -auth '…' -links links.txt -dest /_share_import -save-folder
+//   sharedlupload -auth '…' -link 'https://yun.139.com/shareweb/#/w/i/xxx' -save-folder
 //   sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only -links-out /tmp/links.txt
 package main
 
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,6 +40,7 @@ func main() {
 	oneLink := flag.String("link", "", "single share URL or link id")
 	kdocsURL := flag.String("kdocs", "", "kdocs/wps document URL: extract 139 share links then process")
 	extractOnly := flag.Bool("extract-only", false, "only extract links from -kdocs (no download/upload); requires no auth")
+	listOnly := flag.Bool("list-only", false, "only list share files (no download/upload); requires auth")
 	linksOut := flag.String("links-out", "", "write extracted/loaded links to this file")
 	kdocsWait := flag.Duration("kdocs-wait", 12*time.Second, "settle time after kdocs page load / after TOC clicks")
 	kdocsTimeout := flag.Duration("kdocs-timeout", 5*time.Minute, "overall kdocs extract timeout")
@@ -48,6 +51,9 @@ func main() {
 	keepLocal := flag.Bool("keep-local", false, "keep local cache after upload")
 	maxFiles := flag.Int("max-files", 0, "stop after N files total (0=unlimited)")
 	skipExt := flag.String("skip-ext", ".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz", "comma-separated extensions to skip")
+	saveFolder := flag.Bool("save-folder", true, "preserve share folder tree under -dest (simulate 一键转存整夹)")
+	tryAPISave := flag.Bool("try-api-save", false, "first try downloadToPersonCloud (often 404); fall back to download+upload")
+	shareRootName := flag.Bool("share-root-name", true, "wrap each share under its root folder name or link id")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -133,12 +139,41 @@ func main() {
 		log.Warn("init", "err", err)
 	}
 
-	parentID, err := cl.EnsureFolderPath(ctx, *dest)
+	baseParentID, err := cl.EnsureFolderPath(ctx, *dest)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "EnsureFolderPath:", err)
 		os.Exit(1)
 	}
-	log.Info("dest ready", "path", *dest, "id_len", len(parentID))
+	log.Info("dest ready", "path", *dest, "id_len", len(baseParentID), "save_folder", *saveFolder)
+
+	if *listOnly {
+		for i, raw := range links {
+			ref, err := resolveLink(ctx, cl, raw)
+			if err != nil {
+				log.Error("resolve", "i", i, "err", err)
+				continue
+			}
+			entries, err := cl.ListShare(ctx, ref)
+			if err != nil {
+				log.Error("list", "err", err)
+				continue
+			}
+			files, dirs := 0, 0
+			for _, e := range entries {
+				kind := "FILE"
+				if e.IsDir {
+					kind = "DIR"
+					dirs++
+				} else {
+					files++
+				}
+				rel := shareEntryRelDir(entries, e)
+				fmt.Printf("%s\t%d\t%s\t%s\t%s\n", kind, e.Size, e.ID, rel, e.Name)
+			}
+			log.Info("list-only", "link", ref.LinkID, "files", files, "dirs", dirs, "all", len(entries))
+		}
+		return
+	}
 
 	skip := parseSkipExt(*skipExt)
 	if err := os.MkdirAll(*cache, 0o755); err != nil {
@@ -146,7 +181,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	var done int
+	// cache of cloud folder path -> id under this run
+	folderCache := map[string]string{
+		strings.TrimRight(*dest, "/"): baseParentID,
+		"":                            baseParentID,
+	}
+
+	var done, failed int
 	for i, raw := range links {
 		if *maxFiles > 0 && done >= *maxFiles {
 			break
@@ -154,6 +195,7 @@ func main() {
 		ref, err := resolveLink(ctx, cl, raw)
 		if err != nil {
 			log.Error("resolve", "i", i, "err", err)
+			failed++
 			continue
 		}
 		log.Info("share", "i", i+1, "n", len(links), "link_len", len(ref.LinkID), "host", ref.HostForm)
@@ -161,8 +203,39 @@ func main() {
 		entries, err := cl.ListShare(ctx, ref)
 		if err != nil {
 			log.Error("list", "err", err)
+			failed++
 			continue
 		}
+		filesN, dirsN := countEntries(entries)
+		log.Info("share listed", "files", filesN, "dirs", dirsN, "all", len(entries))
+
+		// Optional: try server-side folder transfer first (usually 404 on current gateway).
+		if *tryAPISave {
+			tried := tryAPIFolderSave(ctx, cl, ref, entries, baseParentID, log)
+			if tried {
+				log.Info("try-api-save claimed success; still verifying via download path is recommended")
+			}
+		}
+
+		// Ensure empty directories exist on cloud when preserving tree.
+		wrap := ""
+		if *saveFolder && *shareRootName {
+			wrap = shareWrapName(entries, ref)
+		}
+
+		if *saveFolder {
+			for _, e := range entries {
+				if !e.IsDir {
+					continue
+				}
+				rel := shareEntryRelDir(entries, e)
+				cloudPath := joinCloud(*dest, wrap, rel, e.Name)
+				if _, err := ensureCachedFolder(ctx, cl, folderCache, cloudPath); err != nil {
+					log.Warn("ensure dir", "path", cloudPath, "err", err)
+				}
+			}
+		}
+
 		for _, e := range entries {
 			if *maxFiles > 0 && done >= *maxFiles {
 				break
@@ -174,22 +247,38 @@ func main() {
 				log.Info("skip archive", "name", e.Name)
 				continue
 			}
+
+			parentCloudID := baseParentID
+			cloudDir := *dest
+			if *saveFolder {
+				rel := shareEntryRelDir(entries, e)
+				cloudDir = joinCloud(*dest, wrap, rel)
+				id, err := ensureCachedFolder(ctx, cl, folderCache, cloudDir)
+				if err != nil {
+					log.Error("ensure parent folder", "path", cloudDir, "err", err)
+					failed++
+					continue
+				}
+				parentCloudID = id
+			}
+
 			safe := sanitizeName(e.Name)
 			local := filepath.Join(*cache, ref.LinkID, e.ID+"_"+safe)
-			log.Info("download", "name", e.Name, "size", e.Size, "co_len", len(e.ID))
+			log.Info("download", "name", e.Name, "size", e.Size, "cloud_dir", cloudDir, "co_len", len(e.ID))
 
 			dlCtx, dlCancel := context.WithTimeout(ctx, 2*time.Hour)
 			n, err := cl.DownloadShareFile(dlCtx, ref, e, local)
 			dlCancel()
 			if err != nil {
 				log.Error("download failed", "name", e.Name, "err", err)
+				failed++
 				continue
 			}
 			log.Info("downloaded", "bytes", n, "path", local)
 
 			upCtx, upCancel := context.WithTimeout(ctx, 2*time.Hour)
 			res, err := cl.Upload(upCtx, local, yun139.UploadOptions{
-				ParentFileID:   parentID,
+				ParentFileID:   parentCloudID,
 				DisplayName:    e.Name,
 				DisguiseSuffix: *disguise,
 				RestoreName:    *restore,
@@ -202,11 +291,13 @@ func main() {
 			upCancel()
 			if err != nil {
 				log.Error("upload failed", "name", e.Name, "err", err)
+				failed++
 				continue
 			}
 			log.Info("uploaded",
 				"name", e.Name,
 				"cloud", res.CloudName,
+				"dir", cloudDir,
 				"file_id_len", len(res.FileID),
 				"rapid", res.RapidUploaded,
 				"renamed", res.Renamed,
@@ -218,7 +309,143 @@ func main() {
 			}
 		}
 	}
-	log.Info("done", "files", done)
+	log.Info("done", "files", done, "failed", failed, "save_folder", *saveFolder)
+}
+
+func tryAPIFolderSave(ctx context.Context, cl *yun139.Client, ref yun139.ShareRef, entries []yun139.ShareEntry, parentID string, log *slog.Logger) bool {
+	var rootDirs []string
+	for _, e := range entries {
+		if e.IsDir && (e.ParentID == "" || e.ParentID == "root") {
+			rootDirs = append(rootDirs, e.ID)
+		}
+	}
+	if len(rootDirs) == 0 {
+		// no root dir — batch all file coIDs (may be large; try first 20)
+		var cos []string
+		for _, e := range entries {
+			if !e.IsDir {
+				cos = append(cos, e.ID)
+			}
+			if len(cos) >= 20 {
+				break
+			}
+		}
+		if len(cos) == 0 {
+			return false
+		}
+		raw, err := cl.SaveShareBatch(ctx, ref, cos, nil, parentID)
+		log.Info("try-api-save files", "n", len(cos), "err", errString(err), "raw_len", len(raw))
+		return err == nil
+	}
+	raw, err := cl.SaveShareBatch(ctx, ref, nil, rootDirs, parentID)
+	log.Info("try-api-save dirs", "n", len(rootDirs), "err", errString(err), "raw_len", len(raw))
+	return err == nil
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func countEntries(entries []yun139.ShareEntry) (files, dirs int) {
+	for _, e := range entries {
+		if e.IsDir {
+			dirs++
+		} else {
+			files++
+		}
+	}
+	return
+}
+
+// shareWrapName picks an extra top-level folder under -dest only when the share
+// has root-level files (flat). If everything already lives under share folders
+// (e.g. 九•门/…), return "" so we don't double-nest 九•门/九•门.
+func shareWrapName(entries []yun139.ShareEntry, ref yun139.ShareRef) string {
+	hasRootFile := false
+	for _, e := range entries {
+		if !e.IsDir && (e.ParentID == "" || e.ParentID == "root") {
+			hasRootFile = true
+			break
+		}
+	}
+	if !hasRootFile {
+		return ""
+	}
+	for _, e := range entries {
+		if e.IsDir && (e.ParentID == "" || e.ParentID == "root") {
+			if n := sanitizeName(e.Name); n != "" {
+				return n
+			}
+		}
+	}
+	if ref.LinkID != "" {
+		return "share_" + ref.LinkID
+	}
+	return "share"
+}
+
+// shareEntryRelDir returns the relative directory path (no filename) of entry
+// inside the share, using ParentID chain. Empty means share root.
+func shareEntryRelDir(entries []yun139.ShareEntry, e yun139.ShareEntry) string {
+	byID := make(map[string]yun139.ShareEntry, len(entries))
+	for _, x := range entries {
+		byID[x.ID] = x
+	}
+	var parts []string
+	cur := e.ParentID
+	seen := map[string]bool{}
+	for cur != "" && cur != "root" && !seen[cur] {
+		seen[cur] = true
+		d, ok := byID[cur]
+		if !ok {
+			break
+		}
+		parts = append([]string{sanitizeName(d.Name)}, parts...)
+		cur = d.ParentID
+	}
+	return path.Join(parts...)
+}
+
+func joinCloud(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+		p = strings.Trim(p, "/")
+		if p == "" {
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return "/"
+	}
+	return "/" + strings.Join(out, "/")
+}
+
+func ensureCachedFolder(ctx context.Context, cl *yun139.Client, cache map[string]string, cloudPath string) (string, error) {
+	cloudPath = strings.ReplaceAll(strings.TrimSpace(cloudPath), "\\", "/")
+	if cloudPath == "" {
+		cloudPath = "/"
+	}
+	if !strings.HasPrefix(cloudPath, "/") {
+		cloudPath = "/" + cloudPath
+	}
+	// normalize trailing slash
+	if cloudPath != "/" {
+		cloudPath = strings.TrimRight(cloudPath, "/")
+	}
+	if id, ok := cache[cloudPath]; ok {
+		return id, nil
+	}
+	id, err := cl.EnsureFolderPath(ctx, cloudPath)
+	if err != nil {
+		return "", err
+	}
+	cache[cloudPath] = id
+	return id, nil
 }
 
 func loadConfig(path string) (*simpleConfig, error) {

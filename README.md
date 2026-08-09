@@ -2,9 +2,10 @@
 
 独立工具（**与 [139meida](https://github.com/wuqu7990/139meida) 分离**）：
 
-1. **（可选）从 kdocs/wps 文档抽 移动云盘分享链**（Chrome 无头 + 网络体/UTF-16LE 扫描）
-2. **分享直下** `dlFromOutLinkV3`
-3. **伪装 `.png` 上传**到个人云
+1. **（可选）从 kdocs/wps 文档抽 移动云盘分享链**（Chrome 无头 + OTL/`APP._otl_data_` + workbook 扫描）
+2. **分享列举**（分页 + 递归目录，拉全量）
+3. **整夹模拟转存**（`-save-folder`）：在个人云重建目录树 → `dlFromOutLinkV3` 直下 → 伪装上传
+4. **（可选）尝试官方 `downloadToPersonCloud`**（`-try-api-save`，当前网关常 404，失败自动回退直下上传）
 
 ## 依赖
 
@@ -20,56 +21,95 @@ go build -o sharedlupload ./cmd/sharedlupload
 
 ## 用法
 
-### 一键：文档 → 抽链 → 下载 → 伪装上传
+### 整夹模拟转存（推荐，默认开启）
+
+```bash
+./sharedlupload \
+  -auth '…' \
+  -link 'https://yun.139.com/shareweb/#/w/i/2wFGs0hpYZAvy' \
+  -dest /_share_import \
+  -save-folder \
+  -disguise .png \
+  -restore
+```
+
+效果示例（个人云）：
+
+```text
+/_share_import/
+  九•门（2026）/
+    普码/
+      01.iso
+      …
+    01-4K.高码率.iso
+    …
+    ISO•播放器推荐.jpg
+```
+
+### 只列举（不下载）
+
+```bash
+./sharedlupload -auth '…' -link 'https://yun.139.com/shareweb/#/w/i/xxx' -list-only
+```
+
+### 文档 → 抽链 → 整夹上传
 
 ```bash
 ./sharedlupload \
   -auth '…' \
   -kdocs 'https://www.kdocs.cn/l/xxx' \
   -dest /_share_import \
-  -disguise .png \
-  -restore \
+  -save-folder \
   -links-out /tmp/extracted_links.txt
 ```
 
-### 只抽链（不上传）
+### 只抽链
 
 ```bash
 ./sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only -links-out /tmp/links.txt
-# 或打印到 stdout
-./sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only
 ```
 
-### 已有链接列表
+### 可选：先试官方转存 API
 
 ```bash
-./sharedlupload -auth '…' -links links.txt -dest /_share_import
-./sharedlupload -auth '…' -link 'https://caiyun.139.com/m/i?xxx'
+./sharedlupload -auth '…' -link '…' -dest /_share_import -save-folder -try-api-save
 ```
+
+> 实测 `downloadToPersonCloud` 在 `share-kd-njs` 常返回 HTTP 404（单文件/整目录都一样）。  
+> 失败后仍走直下+上传，不中断。
 
 ## 主要参数
 
 | 参数 | 说明 |
 |------|------|
-| `-kdocs` | kdocs/wps 文档 URL，自动抽 139 分享链 |
-| `-extract-only` | 只抽链，不下载/上传（无需 auth） |
-| `-links-out` | 把链接写到文件 |
-| `-kdocs-wait` | 页面加载后等待 XHR（默认 8s） |
-| `-kdocs-timeout` | 抽链总超时（默认 90s） |
+| `-save-folder` | **默认 true**：保留分享内目录结构（模拟一键转存整夹） |
+| `-share-root-name` | 默认 true：每个分享包一层根目录名 |
+| `-try-api-save` | 先试官方转存 API，失败回退直下上传 |
+| `-list-only` | 只列分享文件/目录 |
+| `-kdocs` | kdocs/wps 文档 URL |
+| `-extract-only` | 只抽链 |
 | `-links` / `-link` | 已有分享链接 |
 | `-auth` / `-config` / `YUN139_AUTHORIZATION` | 账号授权 |
-| `-dest` | 云端目录（默认 `/_share_import`） |
+| `-dest` | 云端根目录（默认 `/_share_import`） |
 | `-disguise` | 伪装后缀（默认 `.png`） |
 | `-restore` | 上传后改回真名 |
 | `-max-files` | 最多处理文件数 |
+| `-skip-ext` | 跳过压缩包扩展名 |
 
 环境变量：`YUN139_AUTHORIZATION`、`CHROME_BIN`、`CHROME_NO_SANDBOX`
 
+## 关于官方「整目录转存」
+
+协议字段：
+
+- `coIDLst`：文件列表（可批量）
+- `caIDLst`：目录列表（可整夹）
+
+App「一键转存」走这套；但当前公开网关路径常 404。  
+本工具用 **列举 + 建目录 + 直下 + 上传** 达到同等整夹效果。
+
 ## 抽链原理（简版）
 
-- headless Chrome 打开文档
-- 监听 Network，拉取 kdocs/weboffice/ksheet 响应体
-- UTF-8 + **UTF-16LE** 扫描 `caiyun.139.com` / `yun.139.com` 分享 URL
-- 去重后进入下载/上传流水线
-
-> 复杂卡片元数据/日更调度仍在 139meida `docimport`；本工具聚焦「链接清单 → 入库上传」。
+- OTL 文档：`APP._otl_data_` 全量 JSON
+- ksheet：`APP.workbook` 单元格/超链接
+- 辅以 Network 体 + UTF-16LE 扫描
