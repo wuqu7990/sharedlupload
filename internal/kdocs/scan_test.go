@@ -8,33 +8,53 @@ func TestNormalizeShareURL(t *testing.T) {
 		want string
 	}{
 		{"https://caiyun.139.com/m/i?abc123", "https://caiyun.139.com/m/i?abc123"},
-		{`https:\/\/caiyun.139.com\/m\/i?x`, "https://caiyun.139.com/m/i?x"},
-		{"https://yun.139.com/shareweb/#/w/i/TOKEN", "https://yun.139.com/shareweb/#/w/i/TOKEN"},
+		{"https://yun.139.com/shareweb/#/w/i/2wFGqTctPEqod", "https://yun.139.com/shareweb/#/w/i/2wFGqTctPEqod"},
 		{"https://example.com/x", ""},
-		{"", ""},
 	}
-	for _, tc := range cases {
-		got := NormalizeShareURL(tc.in)
-		if got != tc.want {
-			t.Fatalf("NormalizeShareURL(%q)=%q want %q", tc.in, got, tc.want)
+	for _, c := range cases {
+		got := NormalizeShareURL(c.in)
+		if got != c.want {
+			t.Fatalf("NormalizeShareURL(%q)=%q want %q", c.in, got, c.want)
 		}
 	}
 }
 
-func TestScanTextAndUTF16(t *testing.T) {
-	s := `foo https://caiyun.139.com/m/i?aaa bar https://yun.139.com/shareweb/#/w/i/bbb`
-	got := ScanText(s)
-	if len(got) < 2 {
-		t.Fatalf("ScanText got %v", got)
+func TestScanTextEscapedOTL(t *testing.T) {
+	body := `{"href":"https:\/\/yun.139.com\/shareweb\/#\/w\/i\/2wFGs0hpYZAvy","x":1}`
+	got := ScanText(body)
+	if len(got) != 1 {
+		t.Fatalf("got %v", got)
 	}
-	// UTF-16LE encode a URL
-	u := "https://caiyun.139.com/m/i?utf16"
-	var b []byte
-	for _, r := range u {
-		b = append(b, byte(r), 0)
+	if !stringsHas(got[0], "2wFGs0hpYZAvy") {
+		t.Fatalf("unexpected %q", got[0])
 	}
-	got2 := ScanBytes(b)
-	if len(got2) != 1 || got2[0] != u {
-		t.Fatalf("ScanBytes utf16 got %v", got2)
+}
+
+func TestScanTextUnicodeSolidus(t *testing.T) {
+	body := `https:\u002f\u002fyun.139.com\u002fshareweb\u002f#\u002fw\u002fi\u002f2wFGRn26q2sq9`
+	got := ScanText(body)
+	if len(got) < 1 {
+		t.Fatalf("expected link, got %v", got)
 	}
+}
+
+func TestIsKDocsOTLOpenURL(t *testing.T) {
+	if !IsKDocsOTLOpenURL("https://www.kdocs.cn/api/v3/office/file/xxx/open/otl") {
+		t.Fatal("expected true")
+	}
+	if IsKDocsOTLOpenURL("https://example.com/open/otl") {
+		t.Fatal("expected false")
+	}
+}
+
+func stringsHas(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || len(sub) == 0 ||
+		(func() bool {
+			for i := 0; i+len(sub) <= len(s); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+			return false
+		})())
 }

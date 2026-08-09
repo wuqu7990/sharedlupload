@@ -2,7 +2,6 @@ package kdocs
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,34 +14,35 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// ExtractOptions controls browser extract behaviour.
+const (
+	defaultMaxBodies     = 300
+	defaultMaxBodyBytes  = 16 << 20
+	defaultWaitAfterLoad = 12 * time.Second
+	defaultTimeout       = 5 * time.Minute
+)
+
 type ExtractOptions struct {
-	// ChromeExec optional path to chrome/chromium.
-	ChromeExec string
-	// WaitAfterLoad extra settle time after first load for XHR/ksheet.
+	ChromeExec    string
 	WaitAfterLoad time.Duration
-	// Timeout overall extract budget.
-	Timeout time.Duration
-	// MaxBodies caps how many network response bodies we fetch.
-	MaxBodies int
-	// MaxBodyBytes skips bodies larger than this.
-	MaxBodyBytes int64
-	Logger       *slog.Logger
+	Timeout       time.Duration
+	MaxBodies     int
+	MaxBodyBytes  int64
+	Logger        *slog.Logger
 }
 
 func (o *ExtractOptions) withDefaults() ExtractOptions {
 	out := *o
 	if out.WaitAfterLoad <= 0 {
-		out.WaitAfterLoad = 8 * time.Second
+		out.WaitAfterLoad = defaultWaitAfterLoad
 	}
 	if out.Timeout <= 0 {
-		out.Timeout = 90 * time.Second
+		out.Timeout = defaultTimeout
 	}
 	if out.MaxBodies <= 0 {
-		out.MaxBodies = 80
+		out.MaxBodies = defaultMaxBodies
 	}
 	if out.MaxBodyBytes <= 0 {
-		out.MaxBodyBytes = 8 << 20 // 8 MiB
+		out.MaxBodyBytes = defaultMaxBodyBytes
 	}
 	if out.Logger == nil {
 		out.Logger = slog.Default()
@@ -53,18 +53,10 @@ func (o *ExtractOptions) withDefaults() ExtractOptions {
 	return out
 }
 
-// ExtractShareLinks opens a kdocs/wps document URL in headless Chrome and
-// harvests 移动云盘 share links from network payloads + page text.
-//
-// Requires a local Chromium/Chrome (or CHROME_BIN). Designed for share-link
-// collection (not full card metadata like 139meida docimport).
 func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) ([]string, error) {
 	docURL = strings.TrimSpace(docURL)
 	if docURL == "" {
 		return nil, errors.New("empty document url")
-	}
-	if !isAllowedDocURL(docURL) {
-		return nil, fmt.Errorf("unsupported document host (want kdocs.cn / wps.cn): %s", docURL)
 	}
 	o := opt.withDefaults()
 
@@ -79,7 +71,7 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 		chromedp.Flag("disable-background-networking", true),
 		chromedp.Flag("disable-sync", true),
 		chromedp.Flag("disable-extensions", true),
-		chromedp.UserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+		chromedp.UserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"),
 	)
 	if chromeNoSandbox() {
 		allocOpts = append(allocOpts, chromedp.NoSandbox)
@@ -94,10 +86,11 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 	defer cancelTab()
 
 	var (
-		mu       sync.Mutex
-		links    []string
-		bodyN    int
-		reqMeta  = map[network.RequestID]network.ResourceType{}
+		mu          sync.Mutex
+		links       []string
+		bodyN       int
+		otlBodies   int
+		reqURL      = map[network.RequestID]string{}
 		interesting = map[network.RequestID]bool{}
 	)
 	addLinks := func(found []string) {
@@ -115,16 +108,26 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 			if e.Request == nil {
 				return
 			}
-			reqMeta[e.RequestID] = e.Type
+			mu.Lock()
+			reqURL[e.RequestID] = e.Request.URL
+			// Cap map size roughly
+			if len(reqURL) > 512 {
+				for k := range reqURL {
+					delete(reqURL, k)
+					if len(reqURL) <= 400 {
+						break
+					}
+				}
+			}
+			mu.Unlock()
 			u := strings.ToLower(e.Request.URL)
-			// Capture document/XHR/fetch that may carry otl/ksheet payloads.
 			if strings.Contains(u, "kdocs") || strings.Contains(u, "wps") ||
 				strings.Contains(u, "weboffice") || strings.Contains(u, "otl") ||
 				strings.Contains(u, "ksheet") || strings.Contains(u, "drive") ||
-				strings.Contains(u, "yun.139") || strings.Contains(u, "caiyun.139") {
+				strings.Contains(u, "yun.139") || strings.Contains(u, "caiyun.139") ||
+				IsKDocsOTLOpenURL(e.Request.URL) {
 				interesting[e.RequestID] = true
 			}
-			// Always note direct 139 URLs in request line.
 			if found := ScanText(e.Request.URL); len(found) > 0 {
 				addLinks(found)
 			}
@@ -135,42 +138,58 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 			if found := ScanText(e.Response.URL); len(found) > 0 {
 				addLinks(found)
 			}
-			// Mark JSON/binary-ish responses for body pull.
 			ct := strings.ToLower(e.Response.MimeType)
 			if strings.Contains(ct, "json") || strings.Contains(ct, "text") ||
 				strings.Contains(ct, "octet") || strings.Contains(ct, "protobuf") ||
-				strings.Contains(ct, "xml") || ct == "" {
+				strings.Contains(ct, "xml") || ct == "" ||
+				IsKDocsOTLOpenURL(e.Response.URL) {
 				interesting[e.RequestID] = true
 			}
+			mu.Lock()
+			reqURL[e.RequestID] = e.Response.URL
+			mu.Unlock()
 		case *network.EventLoadingFinished:
 			id := e.RequestID
-			if !interesting[id] {
-				return
-			}
 			mu.Lock()
-			if bodyN >= o.MaxBodies {
-				mu.Unlock()
-				return
+			urlStr := reqURL[id]
+			isOTL := IsKDocsOTLOpenURL(urlStr) || interesting[id] && strings.Contains(strings.ToLower(urlStr), "otl")
+			// Always harvest OTL even past MaxBodies; otherwise cap.
+			if !isOTL {
+				if bodyN >= o.MaxBodies {
+					mu.Unlock()
+					return
+				}
+				if !interesting[id] && bodyN > o.MaxBodies*3/4 {
+					mu.Unlock()
+					return
+				}
 			}
 			bodyN++
+			if isOTL {
+				otlBodies++
+			}
 			mu.Unlock()
 
-			// Fetch body asynchronously in the tab context.
-			go func(reqID network.RequestID) {
-				bctx, bcancel := context.WithTimeout(tabCtx, 15*time.Second)
+			go func(reqID network.RequestID, otl bool, src string) {
+				bctx, bcancel := context.WithTimeout(tabCtx, 30*time.Second)
 				defer bcancel()
 				body, err := network.GetResponseBody(reqID).Do(bctx)
 				if err != nil || len(body) == 0 {
 					return
 				}
-				if int64(len(body)) > o.MaxBodyBytes {
-					// Still scan a prefix — ksheet URLs often appear early.
-					if int64(len(body)) > o.MaxBodyBytes {
-						body = body[:o.MaxBodyBytes]
-					}
+				limit := o.MaxBodyBytes
+				if otl && limit < 32<<20 {
+					limit = 32 << 20
 				}
-				addLinks(ScanBytes(body))
-			}(id)
+				if int64(len(body)) > limit {
+					body = body[:limit]
+				}
+				found := ScanBytes(body)
+				if otl {
+					o.Logger.Info("otl body harvested", "url", src, "bytes", len(body), "links", len(found))
+				}
+				addLinks(found)
+			}(id, isOTL, urlStr)
 		}
 	})
 
@@ -196,14 +215,97 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
   return true;
 })()`, nil))
 
-	// Settle for XHR / ksheet binary loads.
+	// Wait for OTL model (outline docs) — share URLs live in APP._otl_data_, not DOM.
+	var otlReady bool
+	for i := 0; i < 40; i++ {
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
+  try { return !!(globalThis.APP && globalThis.APP._otl_data_ && globalThis.APP._ready); }
+  catch (e) { return false; }
+})()`, &otlReady))
+		if otlReady {
+			o.Logger.Info("kdocs OTL model ready", "sec", i)
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+
+	// Primary harvest for OTL: stringify in-page model (network body often "invalid context").
+	var otlJSON string
+	_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
+  try {
+    const d = globalThis.APP && globalThis.APP._otl_data_;
+    if (!d) return '';
+    return JSON.stringify(d);
+  } catch (e) { return ''; }
+})()`, &otlJSON))
+	if otlJSON != "" {
+		found := ScanText(otlJSON)
+		addLinks(found)
+		o.Logger.Info("kdocs OTL model scan", "json_bytes", len(otlJSON), "links", len(found))
+	}
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(o.WaitAfterLoad):
 	}
 
-	// Page HTML + innerText scan.
+	// Deep harvest: open 目录, click category rows, scroll body — many share
+	// links only appear after section navigation (e.g. 滴滴塔 multi-TOC docs).
+	var clicked int
+	_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
+  const clickText = (want) => {
+    const nodes = Array.from(document.querySelectorAll('button,a,div,span,li,p'));
+    for (const n of nodes) {
+      const s = (n.innerText || n.textContent || '').trim();
+      if (s === want || s.includes(want)) {
+        try { n.click(); return true; } catch (e) {}
+      }
+    }
+    return false;
+  };
+  clickText('目录');
+  // click first N catalog-looking rows
+  let n = 0;
+  const rows = Array.from(document.querySelectorAll('div,li,span,a,p'));
+  for (const el of rows) {
+    const t = (el.innerText || '').trim();
+    if (!t || t.length > 40) continue;
+    if (/^(在更|旧|综艺|纪录片|少儿|音乐|动漫|电影|电视剧|国产|外国|202[0-9]|其他|软件|原盘)/.test(t) || t.endsWith(':') || t.endsWith('：')) {
+      try { el.click(); n++; } catch (e) {}
+      if (n >= 40) break;
+    }
+  }
+  for (let i = 0; i < 12; i++) {
+    window.scrollBy(0, Math.floor(window.innerHeight * 0.85));
+  }
+  window.scrollTo(0, 0);
+  return n;
+})()`, &clicked))
+	o.Logger.Info("kdocs deep harvest clicks", "catalog_clicks", clicked)
+
+	// Re-read OTL model after navigation (usually same object, cheap).
+	_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
+  try {
+    const d = globalThis.APP && globalThis.APP._otl_data_;
+    if (!d) return '';
+    return JSON.stringify(d);
+  } catch (e) { return ''; }
+})()`, &otlJSON))
+	if otlJSON != "" {
+		addLinks(ScanText(otlJSON))
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
+
 	var html, text string
 	_ = chromedp.Run(tabCtx,
 		chromedp.OuterHTML("html", &html, chromedp.ByQuery),
@@ -212,21 +314,21 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 	addLinks(ScanText(html))
 	addLinks(ScanText(text))
 
-	// Also try documentElement binary via base64 for UTF-16 leftovers in scripts.
-	var b64 string
+	var hrefs []string
 	_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
-  try {
-    const s = document.documentElement ? document.documentElement.outerHTML : '';
-    return btoa(unescape(encodeURIComponent(s.slice(0, 2000000))));
-  } catch (e) { return ''; }
-})()`, &b64))
-	if b64 != "" {
-		if raw, err := base64.StdEncoding.DecodeString(b64); err == nil {
-			addLinks(ScanBytes(raw))
-		}
-	}
+  const out = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    const h = a.href || a.getAttribute('href') || '';
+    if (h) out.push(h);
+  }
+  const body = document.body ? (document.body.innerText || '') : '';
+  const re = /https?:\/\/(?:yun|caiyun)\.139\.com[^\s"'<>]{0,400}/gi;
+  let m;
+  while ((m = re.exec(body)) !== null) out.push(m[0]);
+  return out;
+})()`, &hrefs))
+	addLinks(hrefs)
 
-	// Give in-flight GetResponseBody goroutines a moment.
 	select {
 	case <-ctx.Done():
 	case <-time.After(2 * time.Second):
@@ -234,20 +336,13 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 
 	mu.Lock()
 	out := append([]string(nil), links...)
+	otlCount := otlBodies
+	bodyCount := bodyN
 	mu.Unlock()
-	if len(out) == 0 {
-		// One more soft wait + rescan text (slow docs).
-		_ = chromedp.Run(tabCtx, chromedp.Sleep(3*time.Second))
-		_ = chromedp.Run(tabCtx, chromedp.Evaluate(`document.body ? (document.body.innerText || '') : ''`, &text))
-		addLinks(ScanText(text))
-		mu.Lock()
-		out = append([]string(nil), links...)
-		mu.Unlock()
-	}
 
-	o.Logger.Info("kdocs extract done", "links", len(out), "bodies", bodyN)
+	o.Logger.Info("kdocs extract done", "links", len(out), "bodies", bodyCount, "otl_bodies", otlCount)
 	if len(out) == 0 {
-		return nil, errors.New("no 139 share links found in document (try longer -kdocs-wait or check URL is public)")
+		return nil, errors.New("no 139 share links found in document (try longer wait or -kdocs-timeout)")
 	}
 	return out, nil
 }
@@ -256,7 +351,7 @@ func isAllowedDocURL(raw string) bool {
 	low := strings.ToLower(raw)
 	return strings.Contains(low, "kdocs.cn") ||
 		strings.Contains(low, "wps.cn") ||
-		strings.Contains(low, "docs.qq.com") // reserved; scan still runs if opened
+		strings.Contains(low, "docs.qq.com")
 }
 
 func chromeNoSandbox() bool {

@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 )
 
 // Share hosts we accept as 移动云盘分享.
@@ -12,8 +13,12 @@ var shareHostSuffixes = []string{
 	"yun.139.com",
 }
 
-// asciiURLRe finds http(s) URLs that look like 139 share hosts in plain text/JSON.
+// Plain ASCII http(s) URLs on 139 share hosts.
 var asciiURLRe = regexp.MustCompile(`(?i)https?://(?:[a-z0-9.-]+\.)?(?:caiyun|yun)\.139\.com[^\s"'<>\\]{0,800}`)
+
+// OTL/JSON bodies often write solidus as /, \/, or \u002f — plain :// regex misses these.
+// Ported from 139meida internal/docimport otlBodyMobileCloudURLPattern.
+var otlEscapedURLRe = regexp.MustCompile(`(?i)https:(?:/|\\/|\\u002[fF]){2}(?:yun|caiyun)\.139\.com(?:[^"'\\s<>]|\\/|\\u002[fF])*`)
 
 // NormalizeShareURL cleans a candidate URL; returns "" if not a mobile-cloud share.
 func NormalizeShareURL(raw string) string {
@@ -21,11 +26,10 @@ func NormalizeShareURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	// Unescape common JSON escapes.
-	raw = strings.ReplaceAll(raw, `\/`, `/`)
+	raw = unescapeJSONSolidus(raw)
 	raw = strings.ReplaceAll(raw, `\u0026`, `&`)
-	raw = strings.TrimRight(raw, `",')]}>`)
-	// Drop trailing punctuation leftover from prose.
+	raw = strings.ReplaceAll(raw, `\u0026`, `&`)
+	raw = strings.TrimRight(raw, `",')]}>\`)
 	for strings.HasSuffix(raw, ".") || strings.HasSuffix(raw, ",") || strings.HasSuffix(raw, ";") {
 		raw = strings.TrimRight(raw, ".,;")
 	}
@@ -50,21 +54,40 @@ func NormalizeShareURL(raw string) string {
 		return ""
 	}
 
-	// Prefer https.
 	u.Scheme = "https"
-	// Drop fragment noise for shareweb hash routes carefully:
-	// yun.139.com/shareweb/#/w/i/<token> needs the fragment.
-	// Rebuild clean string.
+	path := strings.ToLower(u.EscapedPath())
+	frag := u.Fragment
+	okShare := strings.Contains(path, "/m/i") ||
+		strings.Contains(path, "/shareweb") ||
+		strings.Contains(path, "/w/i") ||
+		strings.Contains(frag, "/w/i/") ||
+		strings.Contains(frag, "w/i/")
+	if !okShare && strings.Contains(host, "caiyun") && (u.RawQuery != "" || strings.Contains(path, "/i")) {
+		okShare = true
+	}
+	if !okShare {
+		return ""
+	}
 	out := u.String()
-	// Collapse whitespace that shouldn't exist in URLs.
 	out = strings.ReplaceAll(out, " ", "")
-	out = strings.ReplaceAll(out, "\t", "")
+	out = strings.ReplaceAll(out, "	", "")
 	out = strings.ReplaceAll(out, "\n", "")
 	out = strings.ReplaceAll(out, "\r", "")
+	// OTL sometimes glues junk after token: ...token/*xxx
+	if i := strings.Index(out, "/*"); i > 0 {
+		out = out[:i]
+	}
 	return out
 }
 
-// ScanText extracts and normalizes share URLs from a UTF-8/ASCII blob.
+func unescapeJSONSolidus(s string) string {
+	s = strings.ReplaceAll(s, `\u002f`, `/`)
+	s = strings.ReplaceAll(s, `\u002F`, `/`)
+	s = strings.ReplaceAll(s, `\/`, `/`)
+	return s
+}
+
+// ScanText extracts and normalizes share URLs from a UTF-8/ASCII blob (incl. OTL JSON escapes).
 func ScanText(s string) []string {
 	if s == "" {
 		return nil
@@ -85,92 +108,115 @@ func ScanText(s string) []string {
 	for _, m := range asciiURLRe.FindAllString(s, -1) {
 		add(m)
 	}
-	// Also catch bare host paths without scheme occasionally.
-	if strings.Contains(strings.ToLower(s), "caiyun.139.com") || strings.Contains(strings.ToLower(s), "yun.139.com") {
-		// already covered by regex mostly
+	for _, m := range otlEscapedURLRe.FindAllString(s, -1) {
+		add(m)
+	}
+	// Fallback: fully unescape a window around 139 hosts then re-scan plain form.
+	if strings.Contains(strings.ToLower(s), "139.com") {
+		unesc := unescapeJSONSolidus(s)
+		if unesc != s {
+			for _, m := range asciiURLRe.FindAllString(unesc, -1) {
+				add(m)
+			}
+		}
 	}
 	return out
 }
 
 // ScanBytes scans raw network/body bytes for share URLs in UTF-8 and UTF-16LE.
-// ksheet/WebOffice payloads often store hyperlinks as UTF-16LE.
 func ScanBytes(b []byte) []string {
 	if len(b) == 0 {
 		return nil
 	}
 	seen := map[string]struct{}{}
 	var out []string
-	addAll := func(list []string) {
-		for _, u := range list {
-			if _, ok := seen[u]; ok {
+	merge := func(part []string) {
+		for _, p := range part {
+			if p == "" {
 				continue
 			}
-			seen[u] = struct{}{}
-			out = append(out, u)
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			out = append(out, p)
 		}
 	}
-	addAll(ScanText(string(b)))
-	addAll(ScanText(decodeUTF16LELoose(b)))
+	merge(ScanText(string(b)))
+	// UTF-16LE decode of whole buffer (ksheet) — best-effort.
+	if len(b) >= 4 {
+		merge(ScanText(decodeUTF16LE(b)))
+	}
 	return out
 }
 
-// decodeUTF16LELoose interprets even-aligned pairs as UTF-16LE runes when
-// plausible; non-text regions become spaces so URL regex still works.
-func decodeUTF16LELoose(b []byte) string {
-	if len(b) < 4 {
+func decodeUTF16LE(b []byte) string {
+	if len(b) < 2 {
 		return ""
 	}
-	// Skip BOM if present.
-	start := 0
-	if len(b) >= 2 && b[0] == 0xff && b[1] == 0xfe {
-		start = 2
+	// drop odd trailing byte
+	n := len(b) / 2
+	u16 := make([]uint16, n)
+	for i := 0; i < n; i++ {
+		u16[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
 	}
-	var sb strings.Builder
-	sb.Grow(len(b) / 2)
-	for i := start; i+1 < len(b); i += 2 {
-		r := rune(uint16(b[i]) | uint16(b[i+1])<<8)
-		if r == 0 {
-			sb.WriteByte(' ')
-			continue
-		}
-		// Basic multilingual plane printable-ish + URL charset.
-		if r < 32 && r != '\n' && r != '\r' && r != '\t' {
-			sb.WriteByte(' ')
-			continue
-		}
-		if r == 0xfffd {
-			sb.WriteByte(' ')
-			continue
-		}
-		sb.WriteRune(r)
-	}
-	return sb.String()
+	return string(utf16.Decode(u16))
 }
 
-// MergeUnique appends news into base without duplicates (stable order).
+// MergeUnique appends news into base without duplicates (order preserved).
 func MergeUnique(base []string, news ...string) []string {
 	seen := map[string]struct{}{}
 	var out []string
-	for _, u := range base {
-		if u == "" {
+	for _, s := range base {
+		n := NormalizeShareURL(s)
+		if n == "" {
+			n = strings.TrimSpace(s)
+		}
+		if n == "" {
 			continue
 		}
-		if _, ok := seen[u]; ok {
+		if _, ok := seen[n]; ok {
 			continue
 		}
-		seen[u] = struct{}{}
-		out = append(out, u)
+		seen[n] = struct{}{}
+		out = append(out, n)
 	}
-	for _, u := range news {
-		u = NormalizeShareURL(u)
-		if u == "" {
+	for _, s := range news {
+		n := NormalizeShareURL(s)
+		if n == "" {
+			n = strings.TrimSpace(s)
+		}
+		if n == "" {
 			continue
 		}
-		if _, ok := seen[u]; ok {
+		if _, ok := seen[n]; ok {
 			continue
 		}
-		seen[u] = struct{}{}
-		out = append(out, u)
+		seen[n] = struct{}{}
+		out = append(out, n)
 	}
 	return out
+}
+
+// IsKDocsOTLOpenURL reports whether URL is a KDocs office OTL/open API that embeds share links.
+func IsKDocsOTLOpenURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host != "kdocs.cn" && host != "www.kdocs.cn" {
+		return false
+	}
+	path := strings.ToLower(u.EscapedPath())
+	if path == "" {
+		return false
+	}
+	if strings.Contains(path, "/otl") {
+		return true
+	}
+	if strings.Contains(path, "/office/file/") && strings.Contains(path, "open") {
+		return true
+	}
+	return false
 }
