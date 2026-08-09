@@ -248,6 +248,38 @@ func ExtractShareLinks(ctx context.Context, docURL string, opt ExtractOptions) (
 		o.Logger.Info("kdocs OTL model scan", "json_bytes", len(otlJSON), "links", len(found))
 	}
 
+	// ksheet/workbook harvest (e.g. 晴阴天) — cell strings + hyperlinks.
+	type wbResult struct {
+		URLs       []string `json:"urls"`
+		RowCount   int      `json:"rowCount"`
+		ColCount   int      `json:"colCount"`
+		HitCount   int      `json:"hitCount"`
+		NeedsRetry bool     `json:"needsRetry"`
+		SheetCount int      `json:"sheetCount"`
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		var wb wbResult
+		if err := chromedp.Run(tabCtx, chromedp.Evaluate(workbookHarvestScript, &wb)); err != nil {
+			o.Logger.Info("kdocs workbook evaluate err", "err", err.Error(), "attempt", attempt)
+			break
+		}
+		if wb.NeedsRetry {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(600 * time.Millisecond):
+			}
+			continue
+		}
+		if len(wb.URLs) > 0 {
+			addLinks(wb.URLs)
+		}
+		o.Logger.Info("kdocs workbook scan",
+			"sheets", wb.SheetCount, "rows", wb.RowCount, "cols", wb.ColCount,
+			"hits", wb.HitCount, "urls", len(wb.URLs), "attempt", attempt)
+		break
+	}
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
