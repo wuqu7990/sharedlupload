@@ -1,12 +1,15 @@
-// sharedlupload: 文档抽链 / 分享链 → 本地下载 → 伪装 .png 上传
+// sharedlupload: 文档抽链 / 分享链 → 官方转存 或 洗码上传
 //
 // 独立项目（与 139meida 分离）。
 //
 // 用法:
-//   sharedlupload -auth '…' -kdocs 'https://www.kdocs.cn/l/xxx' -dest /_share_import
-//   sharedlupload -auth '…' -links links.txt -dest /_share_import -save-folder
-//   sharedlupload -auth '…' -link 'https://yun.139.com/shareweb/#/w/i/xxx' -save-folder
-//   sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only -links-out /tmp/links.txt
+//   # 官方整夹转存（默认）+ 转存后删图/压缩包、iso→mkv
+//   sharedlupload -auth '…' -link 'https://yun.139.com/shareweb/#/w/i/xxx' -dest /_share_import
+//
+//   # 洗码：本地下载 → 伪装上传（跳过图片/压缩包；iso 以 .mkv 名上传）
+//   sharedlupload -auth '…' -link '…' -dest /_share_import -wash
+//
+//   sharedlupload -kdocs '…' -extract-only -links-out /tmp/links.txt
 package main
 
 import (
@@ -40,20 +43,31 @@ func main() {
 	oneLink := flag.String("link", "", "single share URL or link id")
 	kdocsURL := flag.String("kdocs", "", "kdocs/wps document URL: extract 139 share links then process")
 	extractOnly := flag.Bool("extract-only", false, "only extract links from -kdocs (no download/upload); requires no auth")
-	listOnly := flag.Bool("list-only", false, "only list share files (no download/upload); requires auth")
+	listOnly := flag.Bool("list-only", false, "only list share files (no transfer); requires auth")
 	linksOut := flag.String("links-out", "", "write extracted/loaded links to this file")
 	kdocsWait := flag.Duration("kdocs-wait", 12*time.Second, "settle time after kdocs page load / after TOC clicks")
 	kdocsTimeout := flag.Duration("kdocs-timeout", 5*time.Minute, "overall kdocs extract timeout")
 	dest := flag.String("dest", "/_share_import", "cloud destination folder path")
-	cache := flag.String("cache", "/tmp/sharedlupload_cache", "local download cache dir")
-	disguise := flag.String("disguise", ".png", "disguise suffix for video upload (empty to disable)")
-	restore := flag.Bool("restore", true, "rename back after disguised upload")
-	keepLocal := flag.Bool("keep-local", false, "keep local cache after upload")
-	maxFiles := flag.Int("max-files", 0, "stop after N files total (0=unlimited)")
-	skipExt := flag.String("skip-ext", ".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz", "comma-separated extensions to skip")
-	saveFolder := flag.Bool("save-folder", true, "preserve share folder tree under -dest (simulate 一键转存整夹)")
-	tryAPISave := flag.Bool("try-api-save", false, "first try downloadToPersonCloud (often 404); fall back to download+upload")
-	shareRootName := flag.Bool("share-root-name", true, "wrap each share under its root folder name or link id")
+	cache := flag.String("cache", "/tmp/sharedlupload_cache", "local download cache dir (wash mode)")
+	disguise := flag.String("disguise", ".png", "disguise suffix for wash-mode upload (empty to disable)")
+	restore := flag.Bool("restore", true, "rename back after disguised upload (wash mode)")
+	keepLocal := flag.Bool("keep-local", false, "keep local cache after upload (wash mode)")
+	maxFiles := flag.Int("max-files", 0, "stop after N files total in wash mode (0=unlimited)")
+	skipExt := flag.String("skip-ext", "", "extra comma-separated extensions to skip in wash mode")
+
+	// Transfer mode
+	wash := flag.Bool("wash", false, "洗码模式：本地下载→伪装上传（关闭则走官方 createOuterLinkBatchOprTask 转存）")
+	// also accept Chinese alias via env SHARDLUPLOAD_WASH=1 if needed — flag is primary
+	saveFolder := flag.Bool("save-folder", true, "wash mode: preserve share folder tree under -dest")
+	shareRootName := flag.Bool("share-root-name", true, "wash mode: wrap flat shares under a root name")
+
+	// Post-process after transfer (both modes)
+	postProcess := flag.Bool("post-process", true, "after transfer: delete images/archives, rename .iso→.mkv")
+	deleteImages := flag.Bool("delete-images", true, "post-process: delete image files")
+	deleteArchives := flag.Bool("delete-archives", true, "post-process: delete archive files")
+	isoToMKV := flag.Bool("iso-to-mkv", true, "post-process / wash: treat .iso as .mkv name")
+	waitVisible := flag.Duration("wait-visible", 30*time.Second, "after API save, wait for items to appear before post-process")
+
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -81,7 +95,7 @@ func main() {
 	}
 
 	if len(links) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: sharedlupload -kdocs <doc-url> | -links file.txt | -link url")
+		fmt.Fprintln(os.Stderr, "usage: sharedlupload -kdocs <doc-url> | -links file.txt | -link url  [-wash]")
 		os.Exit(2)
 	}
 
@@ -144,7 +158,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "EnsureFolderPath:", err)
 		os.Exit(1)
 	}
-	log.Info("dest ready", "path", *dest, "id_len", len(baseParentID), "save_folder", *saveFolder)
+	log.Info("dest ready", "path", *dest, "id_len", len(baseParentID), "wash", *wash, "post_process", *postProcess)
 
 	if *listOnly {
 		for i, raw := range links {
@@ -175,30 +189,39 @@ func main() {
 		return
 	}
 
-	skip := parseSkipExt(*skipExt)
-	if err := os.MkdirAll(*cache, 0o755); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-
-	// cache of cloud folder path -> id under this run
-	folderCache := map[string]string{
-		strings.TrimRight(*dest, "/"): baseParentID,
-		"":                            baseParentID,
+	ppOpt := yun139.PostProcessOptions{
+		DeleteImages:   *deleteImages,
+		DeleteArchives: *deleteArchives,
+		ISOToMKV:       *isoToMKV,
 	}
 
 	var done, failed int
+	if *wash {
+		done, failed = runWashMode(ctx, cl, links, *dest, baseParentID, *cache, *disguise, *restore, *keepLocal, *maxFiles, *skipExt, *saveFolder, *shareRootName, *isoToMKV, ppOpt, *postProcess, log)
+	} else {
+		done, failed = runAPISaveMode(ctx, cl, links, baseParentID, *waitVisible, ppOpt, *postProcess, log)
+	}
+	log.Info("done", "ok_shares_or_files", done, "failed", failed, "wash", *wash)
+}
+
+func runAPISaveMode(
+	ctx context.Context,
+	cl *yun139.Client,
+	links []string,
+	baseParentID string,
+	waitVisible time.Duration,
+	ppOpt yun139.PostProcessOptions,
+	doPost bool,
+	log *slog.Logger,
+) (done, failed int) {
 	for i, raw := range links {
-		if *maxFiles > 0 && done >= *maxFiles {
-			break
-		}
 		ref, err := resolveLink(ctx, cl, raw)
 		if err != nil {
 			log.Error("resolve", "i", i, "err", err)
 			failed++
 			continue
 		}
-		log.Info("share", "i", i+1, "n", len(links), "link_len", len(ref.LinkID), "host", ref.HostForm)
+		log.Info("share", "i", i+1, "n", len(links), "link", ref.LinkID, "mode", "api-save")
 
 		entries, err := cl.ListShare(ctx, ref)
 		if err != nil {
@@ -209,50 +232,223 @@ func main() {
 		filesN, dirsN := countEntries(entries)
 		log.Info("share listed", "files", filesN, "dirs", dirsN, "all", len(entries))
 
-		// Optional: try server-side folder transfer first (usually 404 on current gateway).
-		if *tryAPISave {
-			tried := tryAPIFolderSave(ctx, cl, ref, entries, baseParentID, log)
-			if tried {
-				log.Info("try-api-save claimed success; still verifying via download path is recommended")
+		// Snapshot target folder before save (to know new children)
+		before, _ := cl.List(ctx, baseParentID)
+		beforeIDs := map[string]bool{}
+		for _, it := range before {
+			beforeIDs[it.FileID] = true
+		}
+
+		res, err := cl.SaveShareTreeAPI(ctx, ref, entries, baseParentID)
+		if err != nil {
+			log.Error("api-save failed", "err", err)
+			failed++
+			continue
+		}
+		log.Info("api-save ok", "task_id", res.TaskID, "task_len", len(res.TaskID))
+		done++
+
+		// Wait for root items, then wait for tree content to fill (async transfer).
+		n, _ := cl.WaitShareVisible(ctx, baseParentID, len(before)+1, waitVisible)
+		log.Info("visible check", "items_in_dest", n, "before", len(before))
+
+		if !doPost {
+			continue
+		}
+		// Post-process only newly appeared top-level items (and their trees)
+		after, err := cl.List(ctx, baseParentID)
+		if err != nil {
+			log.Warn("post list", "err", err)
+			continue
+		}
+		for _, it := range after {
+			if beforeIDs[it.FileID] {
+				continue
+			}
+			if it.IsFolder() {
+				// Transfer is async: wait until tree file count stabilizes.
+				// minFiles: at least 1 if share had files; prefer a soft target.
+				minFiles := 1
+				if filesN >= 5 {
+					minFiles = 5 // enough to catch jpg + some isos for post-process
+				} else if filesN > 0 {
+					minFiles = filesN
+				}
+				stableFor := 8 * time.Second
+				treeN, _ := cl.WaitTreeStable(ctx, it.FileID, minFiles, stableFor, waitVisible)
+				log.Info("folder tree wait", "name", it.Name, "tree_files", treeN, "min", minFiles)
+			}
+			st, err := cl.PostProcessCloudTree(ctx, it.FileID, ppOpt)
+			if err != nil {
+				if !it.IsFolder() {
+					st2, err2 := postProcessSingle(ctx, cl, it, ppOpt)
+					if err2 != nil {
+						log.Warn("post-process", "name", it.Name, "err", err, "single_err", err2)
+					} else {
+						log.Info("post-process file", "name", it.Name, "deleted", st2.Deleted, "renamed", st2.Renamed)
+					}
+					continue
+				}
+				log.Warn("post-process", "name", it.Name, "err", err)
+				continue
+			}
+			log.Info("post-process", "name", it.Name, "walked", st.Walked, "deleted", st.Deleted, "renamed", st.Renamed)
+			// If tree still empty (slow transfer), schedule one more delayed pass.
+			if it.IsFolder() && st.Walked == 0 {
+				log.Info("post-process retry wait", "name", it.Name, "extra", waitVisible.String())
+				select {
+				case <-ctx.Done():
+				case <-time.After(waitVisible):
+				}
+				st2, err2 := cl.PostProcessCloudTree(ctx, it.FileID, ppOpt)
+				if err2 != nil {
+					log.Warn("post-process retry", "name", it.Name, "err", err2)
+				} else {
+					log.Info("post-process retry", "name", it.Name, "walked", st2.Walked, "deleted", st2.Deleted, "renamed", st2.Renamed)
+				}
 			}
 		}
+		// Also process any new root-level files
+		for _, it := range after {
+			if beforeIDs[it.FileID] || it.IsFolder() {
+				continue
+			}
+			st, err := postProcessSingle(ctx, cl, it, ppOpt)
+			if err != nil {
+				log.Warn("post-process file", "name", it.Name, "err", err)
+				continue
+			}
+			if st.Deleted > 0 || st.Renamed > 0 {
+				log.Info("post-process file", "name", it.Name, "deleted", st.Deleted, "renamed", st.Renamed)
+			}
+		}
+	}
+	return done, failed
+}
 
-		// Ensure empty directories exist on cloud when preserving tree.
+func postProcessSingle(ctx context.Context, cl *yun139.Client, it yun139.FileItem, opt yun139.PostProcessOptions) (yun139.PostProcessStats, error) {
+	var st yun139.PostProcessStats
+	st.Walked = 1
+	ext := strings.ToLower(path.Ext(it.Name))
+	if opt.DeleteImages && yun139.IsImageName(it.Name) {
+		if err := cl.Delete(ctx, it.FileID); err != nil {
+			return st, err
+		}
+		st.Deleted = 1
+		return st, nil
+	}
+	if opt.DeleteArchives && yun139.IsArchiveName(it.Name) {
+		if err := cl.Delete(ctx, it.FileID); err != nil {
+			return st, err
+		}
+		st.Deleted = 1
+		return st, nil
+	}
+	if opt.ISOToMKV && ext == ".iso" {
+		newName := it.Name[:len(it.Name)-len(path.Ext(it.Name))] + ".mkv"
+		if err := cl.Rename(ctx, it.FileID, newName); err != nil {
+			return st, err
+		}
+		st.Renamed = 1
+	}
+	return st, nil
+}
+
+func runWashMode(
+	ctx context.Context,
+	cl *yun139.Client,
+	links []string,
+	dest string,
+	baseParentID string,
+	cache string,
+	disguise string,
+	restore, keepLocal bool,
+	maxFiles int,
+	skipExt string,
+	saveFolder, shareRootName, isoToMKV bool,
+	ppOpt yun139.PostProcessOptions,
+	doPost bool,
+	log *slog.Logger,
+) (done, failed int) {
+	skip := parseSkipExt(skipExt)
+	// always skip images/archives in wash mode (user: 不保存，直接删除 = 不下载)
+	for ext := range map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true, ".bmp": true, ".zip": true, ".rar": true, ".7z": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true} {
+		skip[ext] = true
+	}
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		log.Error("cache", "err", err)
+		return 0, 1
+	}
+	folderCache := map[string]string{
+		strings.TrimRight(dest, "/"): baseParentID,
+		"":                          baseParentID,
+	}
+
+	var touchedRoots []string // cloud paths created for post-process
+
+	for i, raw := range links {
+		if maxFiles > 0 && done >= maxFiles {
+			break
+		}
+		ref, err := resolveLink(ctx, cl, raw)
+		if err != nil {
+			log.Error("resolve", "i", i, "err", err)
+			failed++
+			continue
+		}
+		log.Info("share", "i", i+1, "n", len(links), "link", ref.LinkID, "mode", "wash")
+
+		entries, err := cl.ListShare(ctx, ref)
+		if err != nil {
+			log.Error("list", "err", err)
+			failed++
+			continue
+		}
+		filesN, dirsN := countEntries(entries)
+		log.Info("share listed", "files", filesN, "dirs", dirsN)
+
 		wrap := ""
-		if *saveFolder && *shareRootName {
+		if saveFolder && shareRootName {
 			wrap = shareWrapName(entries, ref)
 		}
-
-		if *saveFolder {
+		if saveFolder {
 			for _, e := range entries {
 				if !e.IsDir {
 					continue
 				}
 				rel := shareEntryRelDir(entries, e)
-				cloudPath := joinCloud(*dest, wrap, rel, e.Name)
-				if _, err := ensureCachedFolder(ctx, cl, folderCache, cloudPath); err != nil {
+				cloudPath := joinCloud(dest, wrap, rel, e.Name)
+				if id, err := ensureCachedFolder(ctx, cl, folderCache, cloudPath); err != nil {
 					log.Warn("ensure dir", "path", cloudPath, "err", err)
+				} else if wrap != "" || rel != "" || e.Name != "" {
+					_ = id
+					touchedRoots = appendUnique(touchedRoots, joinCloud(dest, wrap))
 				}
 			}
 		}
+		rootTouch := joinCloud(dest, wrap)
+		if rootTouch == "" || rootTouch == "/" {
+			rootTouch = dest
+		}
+		touchedRoots = appendUnique(touchedRoots, rootTouch)
 
 		for _, e := range entries {
-			if *maxFiles > 0 && done >= *maxFiles {
+			if maxFiles > 0 && done >= maxFiles {
 				break
 			}
 			if e.IsDir {
 				continue
 			}
-			if shouldSkip(e.Name, skip) {
-				log.Info("skip archive", "name", e.Name)
+			if shouldSkip(e.Name, skip) || yun139.IsImageName(e.Name) || yun139.IsArchiveName(e.Name) {
+				log.Info("skip (image/archive/ext)", "name", e.Name)
 				continue
 			}
 
 			parentCloudID := baseParentID
-			cloudDir := *dest
-			if *saveFolder {
+			cloudDir := dest
+			if saveFolder {
 				rel := shareEntryRelDir(entries, e)
-				cloudDir = joinCloud(*dest, wrap, rel)
+				cloudDir = joinCloud(dest, wrap, rel)
 				id, err := ensureCachedFolder(ctx, cl, folderCache, cloudDir)
 				if err != nil {
 					log.Error("ensure parent folder", "path", cloudDir, "err", err)
@@ -262,9 +458,10 @@ func main() {
 				parentCloudID = id
 			}
 
+			displayName := yun139.DisplayNameAfterRules(e.Name, isoToMKV)
 			safe := sanitizeName(e.Name)
-			local := filepath.Join(*cache, ref.LinkID, e.ID+"_"+safe)
-			log.Info("download", "name", e.Name, "size", e.Size, "cloud_dir", cloudDir, "co_len", len(e.ID))
+			local := filepath.Join(cache, ref.LinkID, e.ID+"_"+safe)
+			log.Info("download", "name", e.Name, "as", displayName, "size", e.Size, "cloud_dir", cloudDir)
 
 			dlCtx, dlCancel := context.WithTimeout(ctx, 2*time.Hour)
 			n, err := cl.DownloadShareFile(dlCtx, ref, e, local)
@@ -274,79 +471,73 @@ func main() {
 				failed++
 				continue
 			}
-			log.Info("downloaded", "bytes", n, "path", local)
+			log.Info("downloaded", "bytes", n)
 
 			upCtx, upCancel := context.WithTimeout(ctx, 2*time.Hour)
 			res, err := cl.Upload(upCtx, local, yun139.UploadOptions{
 				ParentFileID:   parentCloudID,
-				DisplayName:    e.Name,
-				DisguiseSuffix: *disguise,
-				RestoreName:    *restore,
+				DisplayName:    displayName,
+				DisguiseSuffix: disguise,
+				RestoreName:    restore,
 				Progress: func(uploaded, total int64) {
 					if total > 0 && uploaded%(200<<20) < (1<<20) {
-						log.Info("upload progress", "name", e.Name, "pct", uploaded*100/total)
+						log.Info("upload progress", "name", displayName, "pct", uploaded*100/total)
 					}
 				},
 			})
 			upCancel()
 			if err != nil {
-				log.Error("upload failed", "name", e.Name, "err", err)
+				log.Error("upload failed", "name", displayName, "err", err)
 				failed++
 				continue
 			}
 			log.Info("uploaded",
-				"name", e.Name,
+				"name", displayName,
 				"cloud", res.CloudName,
 				"dir", cloudDir,
-				"file_id_len", len(res.FileID),
 				"rapid", res.RapidUploaded,
-				"renamed", res.Renamed,
 				"size", res.Size,
 			)
 			done++
-			if !*keepLocal {
+			if !keepLocal {
 				_ = os.Remove(local)
 			}
 		}
 	}
-	log.Info("done", "files", done, "failed", failed, "save_folder", *saveFolder)
+
+	if doPost {
+		for _, p := range touchedRoots {
+			id, err := ensureCachedFolder(ctx, cl, folderCache, p)
+			if err != nil {
+				// try list by EnsureFolderPath
+				id, err = cl.EnsureFolderPath(ctx, p)
+				if err != nil {
+					log.Warn("post ensure", "path", p, "err", err)
+					continue
+				}
+			}
+			st, err := cl.PostProcessCloudTree(ctx, id, ppOpt)
+			if err != nil {
+				log.Warn("post-process", "path", p, "err", err)
+				continue
+			}
+			log.Info("post-process", "path", p, "walked", st.Walked, "deleted", st.Deleted, "renamed", st.Renamed)
+		}
+	}
+	return done, failed
 }
 
-func tryAPIFolderSave(ctx context.Context, cl *yun139.Client, ref yun139.ShareRef, entries []yun139.ShareEntry, parentID string, log *slog.Logger) bool {
-	var rootDirs []string
-	for _, e := range entries {
-		if e.IsDir && (e.ParentID == "" || e.ParentID == "root") {
-			rootDirs = append(rootDirs, e.ID)
+func appendUnique(ss []string, s string) []string {
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		s = "/"
+	}
+	for _, x := range ss {
+		if x == s {
+			return ss
 		}
 	}
-	if len(rootDirs) == 0 {
-		// no root dir — batch all file coIDs (may be large; try first 20)
-		var cos []string
-		for _, e := range entries {
-			if !e.IsDir {
-				cos = append(cos, e.ID)
-			}
-			if len(cos) >= 20 {
-				break
-			}
-		}
-		if len(cos) == 0 {
-			return false
-		}
-		raw, err := cl.SaveShareBatch(ctx, ref, cos, nil, parentID)
-		log.Info("try-api-save files", "n", len(cos), "err", errString(err), "raw_len", len(raw))
-		return err == nil
-	}
-	raw, err := cl.SaveShareBatch(ctx, ref, nil, rootDirs, parentID)
-	log.Info("try-api-save dirs", "n", len(rootDirs), "err", errString(err), "raw_len", len(raw))
-	return err == nil
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
+	return append(ss, s)
 }
 
 func countEntries(entries []yun139.ShareEntry) (files, dirs int) {
@@ -360,9 +551,6 @@ func countEntries(entries []yun139.ShareEntry) (files, dirs int) {
 	return
 }
 
-// shareWrapName picks an extra top-level folder under -dest only when the share
-// has root-level files (flat). If everything already lives under share folders
-// (e.g. 九•门/…), return "" so we don't double-nest 九•门/九•门.
 func shareWrapName(entries []yun139.ShareEntry, ref yun139.ShareRef) string {
 	hasRootFile := false
 	for _, e := range entries {
@@ -387,8 +575,6 @@ func shareWrapName(entries []yun139.ShareEntry, ref yun139.ShareRef) string {
 	return "share"
 }
 
-// shareEntryRelDir returns the relative directory path (no filename) of entry
-// inside the share, using ParentID chain. Empty means share root.
 func shareEntryRelDir(entries []yun139.ShareEntry, e yun139.ShareEntry) string {
 	byID := make(map[string]yun139.ShareEntry, len(entries))
 	for _, x := range entries {
@@ -433,7 +619,6 @@ func ensureCachedFolder(ctx context.Context, cl *yun139.Client, cache map[string
 	if !strings.HasPrefix(cloudPath, "/") {
 		cloudPath = "/" + cloudPath
 	}
-	// normalize trailing slash
 	if cloudPath != "/" {
 		cloudPath = strings.TrimRight(cloudPath, "/")
 	}

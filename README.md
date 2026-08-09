@@ -2,16 +2,10 @@
 
 独立工具（**与 [139meida](https://github.com/wuqu7990/139meida) 分离**）：
 
-1. **（可选）从 kdocs/wps 文档抽 移动云盘分享链**（Chrome 无头 + OTL/`APP._otl_data_` + workbook 扫描）
-2. **分享列举**（分页 + 递归目录，拉全量）
-3. **整夹模拟转存**（`-save-folder`）：在个人云重建目录树 → `dlFromOutLinkV3` 直下 → 伪装上传
-4. **（可选）尝试官方 `downloadToPersonCloud`**（`-try-api-save`，当前网关常 404，失败自动回退直下上传）
-
-## 依赖
-
-- Go 1.22+
-- 本机 Chrome/Chromium（文档抽链需要；可用 `CHROME_BIN` 指定）
-- 移动云盘 `Authorization`（下载/上传需要；纯抽链可用 `-extract-only`）
+1. **（可选）kdocs 抽链**（OTL / workbook）
+2. **官方整夹转存**（默认）：`createOuterLinkBatchOprTask`（同 [cloudpan-auto-save](https://github.com/azheng0108/cloudpan-auto-save)）
+3. **洗码模式**（`-wash`）：本地下载 → 伪装 `.png` 上传
+4. **转存后处理**（默认开）：删图片/压缩包，`.iso` → `.mkv`
 
 ## 构建
 
@@ -21,95 +15,79 @@ go build -o sharedlupload ./cmd/sharedlupload
 
 ## 用法
 
-### 整夹模拟转存（推荐，默认开启）
+### 官方转存（默认，推荐）
 
 ```bash
 ./sharedlupload \
   -auth '…' \
   -link 'https://yun.139.com/shareweb/#/w/i/2wFGs0hpYZAvy' \
-  -dest /_share_import \
-  -save-folder \
-  -disguise .png \
-  -restore
+  -dest /预处理/待整理
 ```
 
-效果示例（个人云）：
+服务端整夹转存后自动：
 
-```text
-/_share_import/
-  九•门（2026）/
-    普码/
-      01.iso
-      …
-    01-4K.高码率.iso
-    …
-    ISO•播放器推荐.jpg
-```
+- 删除图片（jpg/png/…）
+- 删除压缩包（zip/rar/7z/…）
+- 将 `*.iso` 重命名为 `*.mkv`
 
-### 只列举（不下载）
-
-```bash
-./sharedlupload -auth '…' -link 'https://yun.139.com/shareweb/#/w/i/xxx' -list-only
-```
-
-### 文档 → 抽链 → 整夹上传
+### 洗码模式
 
 ```bash
 ./sharedlupload \
   -auth '…' \
-  -kdocs 'https://www.kdocs.cn/l/xxx' \
-  -dest /_share_import \
-  -save-folder \
-  -links-out /tmp/extracted_links.txt
+  -link '…' \
+  -dest /预处理/待整理 \
+  -wash \
+  -disguise .png \
+  -restore
 ```
 
-### 只抽链
+洗码时：
+
+- **不下载**图片/压缩包（等同不保存）
+- `.iso` 以 `.mkv` 显示名上传
+- 仍可 `-post-process` 再扫一遍云端
+
+### 只列举
+
+```bash
+./sharedlupload -auth '…' -link '…' -list-only
+```
+
+### 文档抽链
 
 ```bash
 ./sharedlupload -kdocs 'https://www.kdocs.cn/l/xxx' -extract-only -links-out /tmp/links.txt
 ```
 
-### 可选：先试官方转存 API
-
-```bash
-./sharedlupload -auth '…' -link '…' -dest /_share_import -save-folder -try-api-save
-```
-
-> 实测 `downloadToPersonCloud` 在 `share-kd-njs` 常返回 HTTP 404（单文件/整目录都一样）。  
-> 失败后仍走直下+上传，不中断。
-
 ## 主要参数
 
-| 参数 | 说明 |
-|------|------|
-| `-save-folder` | **默认 true**：保留分享内目录结构（模拟一键转存整夹） |
-| `-share-root-name` | 默认 true：每个分享包一层根目录名 |
-| `-try-api-save` | 先试官方转存 API，失败回退直下上传 |
-| `-list-only` | 只列分享文件/目录 |
-| `-kdocs` | kdocs/wps 文档 URL |
-| `-extract-only` | 只抽链 |
-| `-links` / `-link` | 已有分享链接 |
-| `-auth` / `-config` / `YUN139_AUTHORIZATION` | 账号授权 |
-| `-dest` | 云端根目录（默认 `/_share_import`） |
-| `-disguise` | 伪装后缀（默认 `.png`） |
-| `-restore` | 上传后改回真名 |
-| `-max-files` | 最多处理文件数 |
-| `-skip-ext` | 跳过压缩包扩展名 |
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-wash` | false | **洗码开关**：开=本地下载伪装上传；关=官方 API 转存 |
+| `-post-process` | true | 转存后删图/压缩包、iso→mkv |
+| `-delete-images` | true | 删图片 |
+| `-delete-archives` | true | 删压缩包 |
+| `-iso-to-mkv` | true | iso 改 mkv |
+| `-wait-visible` | 30s | API 转存后等待出现再后处理 |
+| `-dest` | `/_share_import` | 个人云目标目录 |
+| `-disguise` | `.png` | 洗码伪装后缀 |
+| `-save-folder` | true | 洗码时保留目录树 |
+| `-list-only` | false | 只列分享 |
+| `-extract-only` | false | 只抽链 |
 
-环境变量：`YUN139_AUTHORIZATION`、`CHROME_BIN`、`CHROME_NO_SANDBOX`
+环境变量：`YUN139_AUTHORIZATION`、`CHROME_BIN`
 
-## 关于官方「整目录转存」
+## 官方转存接口
 
-协议字段：
+```text
+POST share-kd-njs.yun.139.com
+  /yun-share/richlifeApp/devapp/IBatchOprTask/createOuterLinkBatchOprTask
+```
 
-- `coIDLst`：文件列表（可批量）
-- `caIDLst`：目录列表（可整夹）
+- `catalogInfoList`：整目录 path（`父ID/目录ID` 或根级目录 ID）
+- `contentInfoList`：文件 path
+- `newCatalogID`：个人云目标目录 ID
+- 明文 JSON + Basic Authorization（无需 AES）
 
-App「一键转存」走这套；但当前公开网关路径常 404。  
-本工具用 **列举 + 建目录 + 直下 + 上传** 达到同等整夹效果。
-
-## 抽链原理（简版）
-
-- OTL 文档：`APP._otl_data_` 全量 JSON
-- ksheet：`APP.workbook` 单元格/超链接
-- 辅以 Network 体 + UTF-16LE 扫描
+> 旧接口 `downloadToPersonCloud` 在当前网关常 404，已弃用为主路径。
