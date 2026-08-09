@@ -1,0 +1,10 @@
+config.yaml
+*.exe
+sharedlupload
+/bin/
+/dist/
+/tmp/
+*.log
+.DS_Store
+.idea/
+.vscode/

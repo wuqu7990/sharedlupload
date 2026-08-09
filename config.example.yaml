@@ -1,0 +1,4 @@
+# copy to config.yaml and fill secrets (config.yaml is gitignored)
+cloud:
+  authorization: ""   # base64("Basic ...") or full Authorization value used by yun139 client
+  user_domain_id: ""  # optional
