@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>139media · 上传工具 · 田园</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="app-header">
+      <button id="burger" type="button" aria-label="菜单">
+        <span></span><span></span><span></span>
+      </button>
+      <h1>上传<em>工具</em> · 谷仓驿站</h1>
+      <div class="crumbs" id="crumbs">小屋 / 转存任务</div>
+      <div class="header-links">
+        <a href="/">主站</a>
+        <a class="active" href="/upload.html">上传工具</a>
+      </div>
+    </header>
+
+    <aside id="sidebar" class="sidebar">
+      <div class="logo">
+        <span class="flower">🌾</span>
+        <div>
+          <b>sharedl 驿站</b>
+          <small>转存 · 抽链 · 洗码</small>
+        </div>
+      </div>
+      <nav class="side-nav">
+        <button type="button" data-view="task" class="on"><span class="ico">🧺</span>转存任务</button>
+        <button type="button" data-view="list"><span class="ico">📋</span>分享列举</button>
+        <button type="button" data-view="kdocs"><span class="ico">📜</span>文档抽链</button>
+        <button type="button" data-view="wash"><span class="ico">🧼</span>洗码模式</button>
+        <button type="button" data-view="history"><span class="ico">📔</span>任务历史</button>
+        <button type="button" data-view="settings"><span class="ico">🕯️</span>工具设置</button>
+      </nav>
+      <div class="user">
+        <span class="ava">驿</span>
+        <div>
+          <b>谷仓驿站</b>
+          <small>对齐 sharedlupload</small>
+        </div>
+      </div>
+    </aside>
+    <div id="overlay" class="overlay"></div>
+
+    <main class="app-main">
+      <section class="view show" id="view-task">
+        <h2 class="page-title">官方整夹转存</h2>
+        <p class="page-sub">
+          默认推荐 · createOuterLinkBatchOprTask · 前端为交互模拟，后端可接 sharedlupload。
+        </p>
+        <div class="stepper">
+          <div class="step on"><div class="n">步骤 1</div><div class="t">填写链接</div></div>
+          <div class="step"><div class="n">步骤 2</div><div class="t">创建任务</div></div>
+          <div class="step"><div class="n">步骤 3</div><div class="t">后处理</div></div>
+          <div class="step"><div class="n">步骤 4</div><div class="t">完成</div></div>
+        </div>
+        <div class="grid g2">
+          <div class="card">
+            <h3>任务表单</h3>
+            <div class="field">
+              <label>分享链接</label>
+              <input id="share-link" placeholder="https://yun.139.com/shareweb/#/w/i/…" />
+            </div>
+            <div class="field">
+              <label>目标目录 dest</label>
+              <input id="dest-path" value="/预处理/待整理" />
+            </div>
+            <div class="toggle">转存后处理 post-process<span id="opt-post" class="sw on" role="switch"></span></div>
+            <div class="toggle">删除图片<span id="opt-img" class="sw on" role="switch"></span></div>
+            <div class="toggle">删除压缩包<span id="opt-arc" class="sw on" role="switch"></span></div>
+            <div class="toggle">iso → mkv<span id="opt-iso" class="sw on" role="switch"></span></div>
+            <button class="btn" type="button" id="btn-start">开始转存</button>
+            <div id="task-result"></div>
+          </div>
+          <div class="card">
+            <h3>运行日志</h3>
+            <button class="btn ghost" type="button" id="btn-clear-log" style="margin-top: 0; margin-bottom: 10px">
+              清空日志
+            </button>
+            <div class="log-box" id="run-log"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-list">
+        <h2 class="page-title">分享列举 · list-only</h2>
+        <p class="page-sub">只列目录与文件，不执行转存，适合验收数量。</p>
+        <div class="card">
+          <div class="field">
+            <label>分享链接</label>
+            <input id="list-link" placeholder="粘贴 yun.139 分享链" />
+          </div>
+          <button class="btn" type="button" id="btn-list">只列举</button>
+          <div id="list-out" style="margin-top: 16px"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-kdocs">
+        <h2 class="page-title">金山文档抽链</h2>
+        <p class="page-sub">OTL 全量扫描 APP._otl_data_，勿只扫 DOM。</p>
+        <div class="card">
+          <div class="field">
+            <label>kdocs 链接</label>
+            <input id="kdocs-url" placeholder="https://www.kdocs.cn/l/…" />
+          </div>
+          <button class="btn" type="button" id="btn-kdocs">抽取分享链</button>
+          <div id="kdocs-out" style="margin-top: 16px"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-wash">
+        <h2 class="page-title">洗码模式 · wash</h2>
+        <p class="page-sub">本地下载 → 伪装后缀上传 · 不下载图片/压缩包 · iso 以 mkv 显示名上传。</p>
+        <div class="card">
+          <div class="field">
+            <label>分享链接</label>
+            <input id="wash-link" placeholder="https://yun.139.com/shareweb/#/w/i/…" />
+          </div>
+          <div class="field">
+            <label>目标目录</label>
+            <input id="wash-dest" value="/预处理/待整理" />
+          </div>
+          <div class="field">
+            <label>伪装后缀 disguise</label>
+            <select id="wash-disguise">
+              <option value=".png">.png</option>
+              <option value=".jpg">.jpg</option>
+            </select>
+          </div>
+          <div class="toggle">保留目录树 save-folder<span id="opt-folder" class="sw on" role="switch"></span></div>
+          <button class="btn" type="button" id="btn-wash">开始洗码（模拟）</button>
+          <div id="wash-result" style="margin-top: 14px"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-history">
+        <h2 class="page-title">任务历史</h2>
+        <p class="page-sub">本地模拟记录，接后端后可替换为真实任务表。</p>
+        <div class="card">
+          <table>
+            <tr><th>时间</th><th>模式</th><th>目标</th><th>状态</th></tr>
+            <tr><td>今天 10:12</td><td>官方转存</td><td>/预处理/待整理</td><td><span class="badge b-ok">成功</span></td></tr>
+            <tr><td>昨天 21:40</td><td>洗码</td><td>/预处理/待整理</td><td><span class="badge b-ok">成功</span></td></tr>
+            <tr><td>昨天 18:05</td><td>list-only</td><td>-</td><td><span class="badge b-wait">仅列举</span></td></tr>
+            <tr><td>周一 09:18</td><td>kdocs 抽链</td><td>3 条</td><td><span class="badge b-ok">完成</span></td></tr>
+          </table>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings">
+        <h2 class="page-title">工具设置</h2>
+        <p class="page-sub">凭证勿落盘到仓库；生产环境用服务端环境变量。</p>
+        <div class="grid g2">
+          <div class="card">
+            <h3>连接</h3>
+            <div class="field">
+              <label>Authorization（仅本机会话，演示）</label>
+              <input type="password" placeholder="Bearer … 不写入 git" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label>默认 dest</label>
+              <input value="/预处理/待整理" />
+            </div>
+            <div class="field">
+              <label>wait-visible</label>
+              <input value="30s" />
+            </div>
+            <button class="btn" type="button">保存到本机会话</button>
+          </div>
+          <div class="card">
+            <h3>默认开关</h3>
+            <div class="toggle">默认开启 post-process<span class="sw on" role="switch"></span></div>
+            <div class="toggle">默认 save-folder<span class="sw on" role="switch"></span></div>
+            <div class="toggle">失败时写入历史<span class="sw on" role="switch"></span></div>
+            <p style="margin-top: 14px; font-size: 13px; font-style: italic; color: var(--ink-soft)">
+              CLI 参考：sharedlupload -auth … -link … -dest … [-wash] [-list-only] [-kdocs]
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/upload.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>139media · 田园云媒体</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="app-header">
+      <button id="burger" type="button" aria-label="菜单">
+        <span></span><span></span><span></span>
+      </button>
+      <h1>139<em>media</em> 田园云媒体</h1>
+      <div class="crumbs" id="crumbs">小屋 / 仪表盘</div>
+      <div class="header-links">
+        <a class="active" href="/">主站</a>
+        <a href="/upload.html">上传工具</a>
+      </div>
+    </header>
+
+    <aside id="sidebar" class="sidebar">
+      <div class="logo">
+        <span class="flower">✿</span>
+        <div>
+          <b>139media</b>
+          <small>云端田园媒体小屋</small>
+        </div>
+      </div>
+      <nav class="side-nav">
+        <button type="button" data-view="dashboard" class="on"><span class="ico">🏡</span>仪表盘</button>
+        <button type="button" data-view="library"><span class="ico">🖼️</span>媒体库</button>
+        <button type="button" data-view="albums"><span class="ico">📖</span>相册集</button>
+        <button type="button" data-view="upload"><span class="ico">🌾</span>上传播种</button>
+        <button type="button" data-view="drive"><span class="ico">🧺</span>云盘谷仓</button>
+        <button type="button" data-view="settings"><span class="ico">🕯️</span>小屋设置</button>
+      </nav>
+      <div class="user">
+        <span class="ava">苏</span>
+        <div>
+          <b>苏晚晴</b>
+          <small>田园管理员 · 在线</small>
+        </div>
+      </div>
+    </aside>
+    <div id="overlay" class="overlay"></div>
+
+    <main class="app-main">
+      <section class="view show" id="view-dashboard">
+        <h2 class="page-title">早安，小屋里今天很热闹</h2>
+        <p class="page-sub">Vite + cottagecore · 你的云端田园一切安好，麦苗与照片都在茁壮成长。</p>
+        <div class="grid g4" style="margin-bottom: 18px">
+          <div class="card stat">
+            <div class="num">12,847</div>
+            <div class="lbl">媒体文件总数</div>
+            <div class="up">本周新增 326</div>
+          </div>
+          <div class="card stat">
+            <div class="num">68</div>
+            <div class="lbl">相册集数量</div>
+            <div class="up">新建 4 本</div>
+          </div>
+          <div class="card stat">
+            <div class="num">42.6GB</div>
+            <div class="lbl">云盘已用 / 100GB</div>
+            <div class="up">谷仓尚有富余</div>
+          </div>
+          <div class="card stat">
+            <div class="num">97.3%</div>
+            <div class="lbl">转码成功率</div>
+            <div class="up">老磨坊运转良好</div>
+          </div>
+        </div>
+        <div class="grid g2">
+          <div class="card">
+            <h3>近日收成 · 最新上传</h3>
+            <table>
+              <tr><th>文件名</th><th>类型</th><th>状态</th></tr>
+              <tr><td>春日野餐-合影.jpg</td><td>图片</td><td><span class="badge b-ok">已入库</span></td></tr>
+              <tr><td>溪边采风vlog.mp4</td><td>视频</td><td><span class="badge b-wait">转码中</span></td></tr>
+              <tr><td>烘焙日记-封面.png</td><td>图片</td><td><span class="badge b-ok">已入库</span></td></tr>
+              <tr><td>林间鸟鸣-录音.mp3</td><td>音频</td><td><span class="badge b-ok">已入库</span></td></tr>
+            </table>
+          </div>
+          <div class="card">
+            <h3>小屋动态</h3>
+            <table>
+              <tr><th>时间</th><th>事件</th></tr>
+              <tr><td>09:42</td><td>相册「春日游园会」新增 24 张照片</td></tr>
+              <tr><td>昨天</td><td>云盘完成每周自动备份</td></tr>
+              <tr><td>昨天</td><td>成员「陈禾」加入协作小屋</td></tr>
+              <tr><td>周一</td><td>视频转码队列清空，磨坊歇工</td></tr>
+            </table>
+            <p style="margin-top: 14px; font-size: 13px; font-style: italic; color: var(--ink-soft)">
+              需要整夹转存 / 洗码？去
+              <a href="/upload.html" style="color: var(--moss-deep); text-decoration: underline">上传工具</a>
+              看看。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-library">
+        <h2 class="page-title">媒体库 · 晒谷场</h2>
+        <p class="page-sub">共 12,847 份收藏，按季节与心情随意翻看。</p>
+        <div class="chip-row" id="lib-filters">
+          <button type="button" class="chip on">全部</button>
+          <button type="button" class="chip">图片</button>
+          <button type="button" class="chip">视频</button>
+          <button type="button" class="chip">音频</button>
+        </div>
+        <div class="grid g4">
+          <div class="card"><div class="thumb t1">🌼<span class="tag">JPG</span></div><div class="mname">雏菊小径</div><div class="mmeta">3.2MB · 2025-03-12</div></div>
+          <div class="card"><div class="thumb t2">🍞<span class="tag">PNG</span></div><div class="mname">手作面包记录</div><div class="mmeta">1.8MB · 2025-03-10</div></div>
+          <div class="card"><div class="thumb t3">🧺<span class="tag">MP4</span></div><div class="mname">溪边野餐vlog</div><div class="mmeta">128MB · 2025-03-08</div></div>
+          <div class="card"><div class="thumb t4">🌿<span class="tag">JPG</span></div><div class="mname">窗台香草园</div><div class="mmeta">2.4MB · 2025-03-05</div></div>
+          <div class="card"><div class="thumb t2">🐈<span class="tag">JPG</span></div><div class="mname">壁炉旁的猫</div><div class="mmeta">4.1MB · 2025-03-02</div></div>
+          <div class="card"><div class="thumb t1">🍓<span class="tag">MP3</span></div><div class="mname">草莓酱熬制音</div><div class="mmeta">6.3MB · 2025-02-28</div></div>
+          <div class="card"><div class="thumb t4">🕯️<span class="tag">JPG</span></div><div class="mname">烛光晚餐布置</div><div class="mmeta">2.9MB · 2025-02-25</div></div>
+          <div class="card"><div class="thumb t3">🌧️<span class="tag">MP4</span></div><div class="mname">屋檐听雨</div><div class="mmeta">96MB · 2025-02-20</div></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-albums">
+        <h2 class="page-title">相册集 · 手账书架</h2>
+        <p class="page-sub">每一本相册，都是一段值得细细翻看的田园时光。</p>
+        <div class="grid g3">
+          <div class="card"><h3>春日游园会</h3><p style="font-size:13px;font-style:italic;color:var(--ink-soft)">186 张照片 · 更新于今天</p><button class="btn ghost" type="button">翻开相册</button></div>
+          <div class="card"><h3>烘焙日记</h3><p style="font-size:13px;font-style:italic;color:var(--ink-soft)">92 张照片 · 更新于昨天</p><button class="btn ghost" type="button">翻开相册</button></div>
+          <div class="card"><h3>溪边与森林</h3><p style="font-size:13px;font-style:italic;color:var(--ink-soft)">243 张照片 · 更新于上周</p><button class="btn ghost" type="button">翻开相册</button></div>
+          <div class="card"><h3>小屋改造记录</h3><p style="font-size:13px;font-style:italic;color:var(--ink-soft)">57 张照片 · 更新于两周前</p><button class="btn ghost" type="button">翻开相册</button></div>
+          <div class="card"><h3>四季餐桌</h3><p style="font-size:13px;font-style:italic;color:var(--ink-soft)">128 张照片 · 更新于上月</p><button class="btn ghost" type="button">翻开相册</button></div>
+          <div class="card" style="border-style:dashed;display:grid;place-items:center;min-height:130px;cursor:pointer">
+            <b style="color:var(--moss-deep)">✿ 装订新相册</b>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-upload">
+        <h2 class="page-title">上传播种 · 把新收的照片种进云端</h2>
+        <p class="page-sub">拖拽文件到花圃中，或点击挑选种子。整夹转存请用上传工具页。</p>
+        <div class="drop" id="drop">
+          <div class="big">🌱</div>
+          <p>把文件轻轻放进这片花圃，或点击选择本地文件</p>
+          <button class="btn" type="button">挑选文件</button>
+          <input type="file" id="fileInput" multiple hidden />
+        </div>
+        <div class="card" style="margin-top: 18px">
+          <h3>播种队列</h3>
+          <div id="queue">
+            <p style="font-size: 13px; font-style: italic; color: var(--ink-soft)">
+              暂无进行中的任务，花圃静悄悄的。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-drive">
+        <h2 class="page-title">云盘谷仓</h2>
+        <p class="page-sub">已储藏 42.6GB / 共 100GB，谷仓依旧宽敞。</p>
+        <div class="card" style="margin-bottom: 18px">
+          <h3>谷仓容量</h3>
+          <div class="disk"><i style="width: 42.6%"></i></div>
+          <p style="font-size: 12px; font-style: italic; color: var(--ink-soft); margin-top: 8px">
+            每周日凌晨自动备份，就像农夫定时巡视田地。
+          </p>
+        </div>
+        <div class="card">
+          <h3>文件夹 · 谷仓货架</h3>
+          <div class="folder">📁 原始底片窖藏<span class="sz">18.2GB</span></div>
+          <div class="folder">📁 成片与精修<span class="sz">12.7GB</span></div>
+          <div class="folder">📁 视频与转码产物<span class="sz">8.4GB</span></div>
+          <div class="folder">📁 声音与配乐<span class="sz">1.9GB</span></div>
+          <div class="folder">📁 共享给伙伴的篮子<span class="sz">1.4GB</span></div>
+          <div class="folder">📁 预处理 / 待整理<span class="sz">0.8GB</span></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings">
+        <h2 class="page-title">小屋设置</h2>
+        <p class="page-sub">打理你的云端田园，让一切都合心意。</p>
+        <div class="grid g2">
+          <div class="card">
+            <h3>小屋资料</h3>
+            <div class="field"><label>小屋名称</label><input value="晚晴的云端田园" /></div>
+            <div class="field">
+              <label>默认相册分类</label>
+              <select>
+                <option>按季节归档</option>
+                <option>按主题归档</option>
+                <option>按年份归档</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>时区</label>
+              <select>
+                <option>东八区 · 北京时间</option>
+                <option>东九区 · 东京时间</option>
+              </select>
+            </div>
+            <button class="btn" type="button">保存改动</button>
+          </div>
+          <div class="card">
+            <h3>田园偏好</h3>
+            <div class="toggle">上传后自动转码视频<span class="sw on" role="switch" aria-checked="true"></span></div>
+            <div class="toggle">每周自动备份云盘<span class="sw on" role="switch"></span></div>
+            <div class="toggle">新成员加入时提醒我<span class="sw" role="switch"></span></div>
+            <div class="toggle">为照片生成季节滤镜<span class="sw on" role="switch"></span></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
